@@ -157,8 +157,37 @@ stop_orphaned_apt() {
   sudo dpkg --configure -a > /dev/null 2>&1 || true
 }
 
+# Image sets amd64v3 apt variant; mirrors publish v3 builds after baseline, so installs 404 (runner-images #15409).
+APT_VARIANT_CONF="${APT_VARIANT_CONF:-/etc/apt/apt.conf.d/zz-unsloth-ci-baseline-arch}"
+
+use_baseline_apt_arch() {
+  [ "${APT_BASELINE_ARCH:-1}" = "1" ] || return 0
+  [ -d "$(dirname "$APT_VARIANT_CONF")" ] && command -v apt-config > /dev/null 2>&1 || return 0
+  variants="$(apt-config dump 2> /dev/null \
+    | sed -n 's/^APT::Architecture-Variants[: ]*"\([^"]\{1,\}\)";$/\1/p' | paste -sd' ')"
+  [ -n "$variants" ] || return 0
+  # zz- sorts after the image's own file, so this #clear drops the variant that file sets.
+  if ! printf '#clear APT::Architecture-Variants;\n' | sudo tee "$APT_VARIANT_CONF" > /dev/null 2>&1; then
+    echo "::warning::could not write ${APT_VARIANT_CONF}; apt keeps the ${variants} variant"
+    return 0
+  fi
+  echo "apt architecture variant ${variants} cleared; refreshing the indexes for the baseline builds"
+  # Plain `apt-get update` exits 0 on fetch failures, hence --error-on=any.
+  for refresh in $(seq 1 "$ATTEMPTS"); do
+    timeout --signal=TERM --kill-after=30 "$ATTEMPT_TIMEOUT" sudo apt-get update -qq --error-on=any \
+      && return 0
+    [ "$refresh" -ge "$ATTEMPTS" ] && break
+    demote_apt_mirror
+    release_apt_locks
+  done
+  # Baseline indexes that did arrive still serve apt with the variant back; the next call retries.
+  sudo rm -f "$APT_VARIANT_CONF" > /dev/null 2>&1 || true
+  echo "::warning::apt-get update after clearing the variant failed ${ATTEMPTS} times; apt keeps the ${variants} variant"
+}
+
 prefer_fast_apt_mirror
 configure_apt_fail_fast
+use_baseline_apt_arch
 
 for attempt in $(seq 1 "$ATTEMPTS"); do
   rc=0
