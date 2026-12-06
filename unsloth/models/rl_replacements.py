@@ -4236,7 +4236,8 @@ def _unsloth_sync_server_tool_loop(source):
         m = syncs[0]
         # The statement's last line from the parsed source: TRL may wrap it or end it with a comment.
         try:
-            tree = ast.parse(textwrap.dedent(source))
+            # Parse only, never compile: the expression is spliced back into TRL's source as text.
+            ast.parse(m.group("expr"), mode = "eval")
         except SyntaxError:
             return source
         spans = [
