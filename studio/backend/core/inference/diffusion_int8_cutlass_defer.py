@@ -54,8 +54,10 @@ RACE_IDLE_ENV = "UNSLOTH_DIFFUSION_INT8_CUTLASS_RACE_IDLE"
 FIRST_WAIT_ENV = "UNSLOTH_DIFFUSION_INT8_CUTLASS_FIRST_WAIT_S"
 HUGE_LATER_ENV = "UNSLOTH_DIFFUSION_INT8_CUTLASS_HUGE_LATER"
 HUGE_PACE_AFTER_ENV = "UNSLOTH_DIFFUSION_INT8_CUTLASS_HUGE_PACE_AFTER"
-# 2, not 6: at 6 the 41-request run was 1.2% slower than main (FLUX.2 klein 4B).
-_HUGE_PACE_AFTER = 2
+# ski rental: pace only once the renders missed would have paid for the race's waits (A100-40: ~340; L4: never)
+_HUGE_PACE_AFTER = 320
+# back-to-back renders the staged winners wait for the 16384-row race before re-recording on their own
+_HUGE_HOLD = 2
 RENDER_CHECK_ENV = "UNSLOTH_DIFFUSION_INT8_CUTLASS_RENDER_CHECK"
 # render check (``verify``): renders timed per side, renders the release may wait for its Triton side, margin to keep
 _CHECK_RENDERS = 2
@@ -152,7 +154,8 @@ def huge_later() -> bool:
 
 
 def huge_pace_after() -> int:
-    """Renders an idle-only 16384-row race waits before one shape per render, each run to the end (0 = idle only)."""
+    """Back-to-back renders an idle-only 16384-row race waits before one shape per render, each run to the end
+    (0 = idle only)."""
     raw = (os.environ.get(HUGE_PACE_AFTER_ENV) or "").strip()
     try:
         value = int(raw) if raw else _HUGE_PACE_AFTER
@@ -376,8 +379,12 @@ def _eager_left() -> bool:
 
 
 def _paced_left() -> bool:
-    """Caller holds ``_COND``: the paced 16384-row race is queued; its winners re-record with the eager race's."""
-    return not _STATE["gave_up"] and any(job.pace_after for job in _JOBS.values())
+    """Caller holds ``_COND``: the paced 16384-row race is queued and pacing or still inside ``_HUGE_HOLD``
+    back-to-back renders; its winners re-record with the eager race's."""
+    return not _STATE["gave_up"] and any(
+        job.pace_after and (job.drain or job.idle_renders < min(_HUGE_HOLD, job.pace_after))
+        for job in _JOBS.values()
+    )
 
 
 def render_check_enabled() -> bool:
@@ -781,6 +788,7 @@ def render_end(
     hooks: list = []
     checked = None
     paced_now: list = []
+    released = False
     with _COND:
         if _STATE["active"] <= 1:
             checked = _check_end(busy, timed, variant)
@@ -828,6 +836,17 @@ def render_end(
                     if job.idle_renders >= job.pace_after:
                         job.drain = True
                         paced_now.append(job)
+                    elif job.idle_renders == _HUGE_HOLD:
+                        released = True
+            if (
+                released
+                and _STATE["staged"]
+                and not _STATE["running"]
+                and not _quota_units()
+                and not _eager_left()
+            ):
+                # the winners stop waiting for a 16384-row race no idle spell came for
+                _STATE["staged"], _STATE["refresh"] = False, True
             if _starved():
                 drained = _arm_drain()
             elif _drain_jobs() and not _STATE["gave_up"] and not _busy():
