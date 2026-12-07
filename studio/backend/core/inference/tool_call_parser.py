@@ -194,9 +194,18 @@ REPROMPT_MAX_CHARS = 2000
 NUDGE_TOOL_CALLS_STATUS = "Nudging tool calls"
 
 
+# A "?" closed by a quote, backtick or bracket is a query the model is about to run, not a question to the user.
+_ENDS_WITH_QUESTION = re.compile(r"[?？](?:[^\w?？.!。！\"'`”’)\]}]|_)*\Z")
+
+
 def is_short_intent_without_action(text: str) -> bool:
     stripped = text.strip()
-    return 0 < len(stripped) < REPROMPT_MAX_CHARS and INTENT_SIGNAL.search(stripped) is not None
+    return (
+        0 < len(stripped) < REPROMPT_MAX_CHARS
+        # A nudge would answer the question for the user, and the model takes it as a yes (#21660).
+        and _ENDS_WITH_QUESTION.search(stripped) is None
+        and INTENT_SIGNAL.search(stripped) is not None
+    )
 
 
 # Leading marks are kept unless quotes/brackets, so ".NET", "C++" and "C#" stay distinct.
