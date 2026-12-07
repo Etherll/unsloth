@@ -2386,6 +2386,7 @@ export function ChatProvidersSettings({
                     <Input
                       id="provider-api-key"
                       type={showApiKey ? "text" : "password"}
+                      data-own-reveal
                       data-reload-snapshot-sensitive
                       value={apiKey}
                       onChange={(event) => {
