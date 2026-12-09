@@ -34,7 +34,12 @@ const { TaskDialog } = loadWithStubs<typeof TaskDialogModule>(
       DialogHeader: box,
       DialogTitle: box,
     },
+    "@/components/ui/calendar": { Calendar: none },
     "@/components/ui/input": { Input: none },
+    "@/components/ui/popover": { Popover: box, PopoverContent: box, PopoverTrigger: box },
+    "@/hooks/use-scroll-fades": {
+      useScrollFades: () => ({ scrolled: false, moreBelow: false, attach: () => {}, onScroll: () => {}, className: "" }),
+    },
     "@/components/ui/select": {
       Select: box,
       SelectContent: box,
@@ -48,6 +53,7 @@ const { TaskDialog } = loadWithStubs<typeof TaskDialogModule>(
       Switch: ({ id }: { id: string }) => React.createElement("input", { type: "checkbox", id }),
     },
     "@/components/ui/textarea": { Textarea: none },
+    "./zone-picker": { ZonePicker: none },
     "@/components/ui/tooltip": { Tooltip: box, TooltipContent: none, TooltipTrigger: box },
     "@/features/chat": {
       buildExternalModelId: (provider: string, model: string) => `${provider}::${model}`,
