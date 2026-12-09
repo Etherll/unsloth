@@ -72,6 +72,12 @@ def client():
         yield test_client
 
 
+WINDOW = {"kind": "hourly", "hours": 2, "between": ["09:00", "17:00"], "days": [1, 2, 3, 4, 5]}
+ENDING_DAILY = {"kind": "daily", "time": "09:00", "until": "2026-10-15"}
+ENDING_HOURLY = {"kind": "hourly", "hours": 2, "until": "2026-10-14"}
+EVERY_OTHER_DAY = {"kind": "daily", "time": "09:00", "every": 2, "start": "2026-10-14"}
+
+
 @pytest.mark.parametrize(
     "schedule, zone, after, expected",
     [
@@ -120,11 +126,95 @@ def client():
             "2026-10-14T00:00",
             "2026-10-15T13:00",
         ),
+        (
+            {"kind": "daily", "time": "09:00", "every": 3, "start": "2026-10-14"},
+            "UTC",
+            "2026-10-15T12:00",
+            "2026-10-17T09:00",
+        ),
+        (
+            {"kind": "weekly", "time": "09:00", "days": [1, 5], "every": 2, "start": "2026-10-14"},
+            "UTC",
+            "2026-10-14T12:00",
+            "2026-10-16T09:00",
+        ),
+        (
+            {"kind": "weekly", "time": "09:00", "days": [1, 5], "every": 2, "start": "2026-10-14"},
+            "UTC",
+            "2026-10-16T09:00",
+            "2026-10-26T09:00",
+        ),
+        # A start after the day of the month waits for the next month's day.
+        (
+            {"kind": "monthly", "time": "09:00", "day": 15, "every": 2, "start": "2027-01-20"},
+            "UTC",
+            "2027-01-01T00:00",
+            "2027-02-15T09:00",
+        ),
+        (
+            {"kind": "monthly", "time": "09:00", "day": 15, "every": 2, "start": "2027-01-20"},
+            "UTC",
+            "2027-02-15T09:00",
+            "2027-04-15T09:00",
+        ),
+        # An hourly window runs on its grid, on the allowed days, in the task's zone.
+        (WINDOW, "UTC", "2026-10-16T17:30", "2026-10-19T09:00"),
+        (WINDOW, "UTC", "2026-10-14T10:15", "2026-10-14T11:00"),
+        (
+            {"kind": "hourly", "hours": 6, "days": [6, 7]},
+            "UTC",
+            "2026-10-16T12:00",
+            "2026-10-17T00:00",
+        ),
+        # The end date is inclusive in the task's zone and ends every repeating kind.
+        (ENDING_DAILY, "UTC", "2026-10-14T10:00", "2026-10-15T09:00"),
+        (ENDING_DAILY, "UTC", "2026-10-15T10:00", None),
+        (
+            {"kind": "daily", "time": "23:30", "until": "2026-10-15"},
+            "America/New_York",
+            "2026-10-15T12:00",
+            "2026-10-16T03:30",
+        ),
+        (ENDING_HOURLY, "UTC", "2026-10-14T10:00", "2026-10-14T12:00"),
+        (ENDING_HOURLY, "UTC", "2026-10-14T22:00", None),
+        ({**WINDOW, "until": "2026-10-16"}, "UTC", "2026-10-16T17:30", None),
     ],
 )
 def test_next_run_after(schedule, zone, after, expected):
     following = next_run_after(parse_schedule(schedule), zone, ms(f"{after}:00+00:00"))
-    assert following == ms(f"{expected}:00+00:00")
+    assert following == (None if expected is None else ms(f"{expected}:00+00:00"))
+
+
+@pytest.mark.parametrize(
+    "schedule, zone, expected",
+    [
+        # Month-end days clamp per month, without drifting from the 31st.
+        (
+            {"kind": "monthly", "time": "09:00", "day": 31, "every": 2, "start": "2027-01-01"},
+            "UTC",
+            [
+                "2027-01-31T09:00",
+                "2027-03-31T09:00",
+                "2027-05-31T09:00",
+                "2027-07-31T09:00",
+                "2027-09-30T09:00",
+                "2027-11-30T09:00",
+            ],
+        ),
+        # 02:30 does not exist on 2026-03-08 in New York and runs at 03:30 EDT.
+        (
+            {"kind": "daily", "time": "02:30", "every": 2, "start": "2026-03-06"},
+            "America/New_York",
+            ["2026-03-06T07:30", "2026-03-08T07:30", "2026-03-10T06:30"],
+        ),
+    ],
+)
+def test_interval_schedules_keep_their_cadence_run_after_run(schedule, zone, expected):
+    parsed, after, seen = parse_schedule(schedule), ms("2026-01-01T00:00:00+00:00"), []
+    for _ in expected:
+        after = next_run_after(parsed, zone, after)
+        seen.append(after)
+    assert seen == [ms(f"{run}:00+00:00") for run in expected]
 
 
 @pytest.mark.parametrize("hours", [1, 2, 5, 24])
@@ -196,11 +286,41 @@ def test_a_time_that_happens_twice_runs_once():
         {"kind": "once", "at": "2026-02-30T09:00"},
         {"kind": "daily", "time": "09:00", "extra": True},
         {"kind": "hourly", "time": "09:00"},
+        {"kind": "daily", "time": "09:00", "every": 2},
+        {"kind": "daily", "time": "09:00", "every": 1, "start": "2026-10-14"},
+        {"kind": "daily", "time": "09:00", "every": 0},
+        {"kind": "daily", "time": "09:00", "every": 100, "start": "2026-10-14"},
+        {"kind": "daily", "time": "09:00", "every": 2, "start": "2026-1-05"},
+        {"kind": "daily", "time": "09:00", "every": 2, "start": "2026-02-30"},
+        {"kind": "hourly", "hours": 2, "between": ["10:00", "09:00"]},
+        {"kind": "hourly", "hours": 2, "between": ["09:00", "09:00"]},
+        {"kind": "hourly", "hours": 2, "days": [8]},
+        {"kind": "hourly", "hours": 2, "days": []},
+        {"kind": "daily", "time": "09:00", "until": "2026-02-30"},
+        {**EVERY_OTHER_DAY, "until": "2026-10-13"},
     ],
 )
 def test_malformed_schedules_are_refused(schedule):
     with pytest.raises(ValidationError):
         parse_schedule(schedule)
+
+
+@pytest.mark.parametrize(
+    "schedule",
+    [
+        {"kind": "daily", "time": "09:00"},
+        {"kind": "weekly", "time": "09:00", "days": [1, 5]},
+        {"kind": "monthly", "time": "09:00", "day": 31},
+        {"kind": "weekly", "time": "09:00", "every": 2, "start": "2026-10-14", "days": [1, 4]},
+        {"kind": "hourly", "hours": 2},
+        {**WINDOW, "until": "2027-03-31"},
+        {**EVERY_OTHER_DAY, "until": "2027-03-31"},
+    ],
+)
+def test_schedules_serialize_without_defaults_and_with_kind_first(schedule):
+    dumped = parse_schedule(schedule).model_dump()
+    assert dumped == schedule and next(iter(dumped)) == "kind"
+    assert ("every" in dumped) == ("start" in dumped) == ("start" in schedule)
 
 
 @pytest.mark.parametrize("zone", ["Mars/Olympus_Mons", "../../etc/passwd", "", "x" * 65])
@@ -211,6 +331,7 @@ def test_unknown_time_zones_are_refused(zone):
 
 def test_weekdays_are_deduplicated_and_sorted():
     assert parse_schedule({"kind": "weekly", "time": "09:00", "days": [5, 1, 5]}).days == [1, 5]
+    assert parse_schedule({"kind": "hourly", "hours": 6, "days": [7, 6, 7]}).days == [6, 7]
 
 
 def test_a_claim_runs_an_occurrence_once_and_skips_the_ones_studio_missed():
@@ -449,6 +570,22 @@ def test_create_list_and_read(client, monkeypatch):
     assert listed["tasks"] == [task]
     assert listed["now"] == ms("2026-10-14T12:00:00+00:00")
     assert client.get(f"/api/scheduled-tasks/{task['id']}").json() == task
+    assert task["schedule"] == {"kind": "daily", "time": "09:00"}
+
+
+def test_an_interval_schedule_is_stored_and_returned_as_sent(client, monkeypatch):
+    monkeypatch.setattr(db, "now_ms", lambda: ms("2026-10-14T12:00:00+00:00"))
+    schedule = {
+        "kind": "weekly",
+        "time": "09:00",
+        "days": [1, 5],
+        "every": 2,
+        "start": "2026-10-14",
+    }
+    task = create(client, schedule = schedule).json()
+    assert task["schedule"] == schedule
+    assert task["nextRunAt"] == ms("2026-10-16T09:00:00+00:00")
+    assert create(client, schedule = {**schedule, "start": None}).status_code == 422
 
 
 @pytest.mark.parametrize(
