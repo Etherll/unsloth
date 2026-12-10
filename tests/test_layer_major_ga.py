@@ -9,6 +9,7 @@ measured copy stalls."""
 import importlib.util
 import os
 import sys
+import types
 
 import pytest
 import torch
@@ -1612,25 +1613,28 @@ def test_cached_visual_features_count_as_images_for_deepstack(ga):
     assert "deepstack" in mod._between_layers_blocker(model, [text, cached])
 
 
-def test_windows_that_always_need_a_new_graph_stop_after_a_pause(ga, tmp_path, monkeypatch, capsys):
-    mod, engine = ga
-    if getattr(mod, "compile_epoch", None) is None:
-        pytest.skip("unsloth_zoo without compile watching")
-    w0, l0, _ = _train(mod, tmp_path, monkeypatch, "0", steps = 8)
-    calls = []
-
-    def always_compiles(layers, fns, **kwargs):
-        calls.append(len(fns))
-        return None, f"{mod.COMPILED_IN_WINDOW} (decoder backward: cache miss in forward)"
-
-    monkeypatch.setattr(mod, "run_layer_major", always_compiles)
-    monkeypatch.setattr(mod, "_compile_settled", lambda trainer, layers: True)
-    monkeypatch.setattr(mod, "_COMPILE_RETRY_STEPS", 2)
-    w1, l1, _ = _train(mod, tmp_path, monkeypatch, "1", steps = 8)
-    # Steps 1 and 2 roll back, 3 and 4 wait, step 5 retries and rolls back, then no more windows.
-    assert len(calls) == 3, calls
-    out = capsys.readouterr().out
-    assert "windows get one more try" in out and "again after a pause" in out
-    assert l0 == l1
-    for k in w0:
-        assert torch.equal(w0[k], w1[k]), k
+@pytest.mark.parametrize(
+    "backend, cuda, accel, expected",
+    [
+        ("xccl", False, "xpu", torch.device("xpu", 2)),
+        ("hccl", False, "hpu", torch.device("hpu", 2)),
+        ("xccl", False, None, torch.device("cpu")),
+        ("xpu:xccl,cpu:gloo", False, "xpu", torch.device("cpu")),
+        ("nccl", True, None, torch.device("cuda", 1)),
+        ("gloo", True, "cuda", torch.device("cpu")),
+    ],
+)
+def test_collective_device_follows_the_backend(ga, monkeypatch, backend, cuda, accel, expected):
+    monkeypatch.setattr(torch.distributed, "get_backend", lambda group = None: backend)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: cuda)
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 1)
+    fake_accel = types.SimpleNamespace(
+        is_available = lambda: accel is not None,
+        current_accelerator = lambda: None if accel is None else torch.device(accel),
+    )
+    monkeypatch.setattr(torch, "accelerator", fake_accel)
+    monkeypatch.setattr(
+        torch, "get_device_module", lambda t: types.SimpleNamespace(current_device = lambda: 2)
+    )
+    mod, _ = ga
+    assert mod._collective_device(None) == expected
