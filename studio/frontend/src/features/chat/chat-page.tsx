@@ -3436,6 +3436,14 @@ export function ChatPage({
         })
       : null;
   const cloudCompactAt = activeExternalProviderType === "openai_codex" ? null : cloudCompactionThreshold;
+  const memoryConnection = useMemo(
+    () => ({
+      providerType: activeExternalProviderType,
+      providerId: activeExternalProvider?.id ?? null,
+      model: parseExternalModelId(inferenceCheckpoint)?.modelId ?? null,
+    }),
+    [activeExternalProviderType, activeExternalProvider?.id, inferenceCheckpoint],
+  );
   const activeProviderCapabilities = useMemo(() => {
     const selection = parseExternalModelId(inferenceCheckpoint);
     if (!selection) return null;
@@ -5640,7 +5648,8 @@ export function ChatPage({
                               <ContextPanel
                                 cloud={isExternalModel}
                                 renderUsage={renderUsage}
-                                memoryContextLength={(isExternalModel ? cloudCompactionThreshold : loadedContextLength) ?? 4096}
+                                memoryContextLength={isExternalModel ? cloudCompactionThreshold : (loadedContextLength ?? 4096)}
+                                memoryConnection={isExternalModel ? memoryConnection : null}
                               />
                             </Suspense>
                           )}
