@@ -35,7 +35,11 @@ import {
 import { useNavigate } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
 import { deferImageLoadToTurn, stagingBytes } from "./create-image-mode";
-import { localCreateImageSwapAllowed, trackCreateImageLoad } from "./create-image-ready";
+import {
+  localCreateImageSwapAllowed,
+  trackCreateImageLoad,
+  turnOnCreateImage,
+} from "./create-image-ready";
 import { useChatRuntimeStore } from "./stores/chat-runtime-store";
 import {
   type CreateImagePick,
@@ -198,14 +202,14 @@ export function CreateImageDownloads() {
   useEffect(() => {
     if (!loadsNow || !pending) return;
     setPending(null);
-    useCreateImageStore.getState().setEnabled(true);
+    turnOnCreateImage();
     void loadPick(pending, plan.plan);
   }, [loadsNow, pending, plan, setPending]);
 
   const confirm = () => {
     if (!pending || plan.status !== "ready" || refusal) return;
     setPending(null);
-    useCreateImageStore.getState().setEnabled(true);
+    turnOnCreateImage();
     if (entries.length === 0) {
       void loadPick(pending, plan.plan);
       return;

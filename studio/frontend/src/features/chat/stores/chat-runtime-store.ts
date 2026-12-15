@@ -50,6 +50,7 @@ import {
 import { toast } from "@/lib/toast";
 import { DRAFT_N_MAX_SPEC_TYPES } from "@/lib/speculative-modes";
 import { create } from "zustand";
+import { useCreateImageStore } from "./create-image-store";
 import { getChatSettings } from "../api/chat-settings-api";
 import {
   type CpuFallbackReason,
@@ -1385,7 +1386,7 @@ type LocalMediaToolState = Pick<
 >;
 
 /**
- * The Images pill runs on the image or video model loaded in Unsloth: the chat
+ * Create image runs on the image or video model loaded in Unsloth: the chat
  * model calls Unsloth tools and one of them is resident. A hosted image model
  * keeps its own image_generation, so it wins.
  */
@@ -1397,23 +1398,11 @@ export function localImageTool(s: LocalMediaToolState): boolean {
   );
 }
 
-/** Whether the Images pill and + menu item show for this model. */
-export function imageToolAvailable(s: LocalMediaToolState): boolean {
-  return s.supportsBuiltinImageGeneration || localImageTool(s);
-}
-
-/** The local pill takes composer room only while it is on, like RAG; the hosted pill counts as before. */
-export function localImagePillCount(
-  s: LocalMediaToolState & Pick<ChatRuntimeStore, "imageToolsEnabled">,
-): number {
-  return localImageTool(s) && s.imageToolsEnabled ? 1 : 0;
-}
-
 /** The local media tools a turn sends in enabled_tools; never the hosted "image_generation". */
 export function localMediaToolsForTurn(
-  s: LocalMediaToolState & Pick<ChatRuntimeStore, "imageToolsEnabled">,
+  s: LocalMediaToolState & { createImageEnabled: boolean },
 ): string[] {
-  if (!s.imageToolsEnabled || !localImageTool(s)) return [];
+  if (!s.createImageEnabled || !localImageTool(s)) return [];
   return [
     ...(s.localImageModelReady ? ["generate_image"] : []),
     ...(s.localVideoModelReady ? ["generate_video"] : []),
@@ -3055,9 +3044,9 @@ type ChatRuntimeStore = {
   supportsBuiltinWebFetch: boolean;
   /** mirrors the backend Settings switch "Keep multiple models loaded". */
   keepModelsLoaded: boolean;
-  /** A text-to-image model is loaded in Unsloth, so the Images pill can offer generate_image. Not persisted. */
+  /** A text-to-image model is loaded in Unsloth, so Create image can offer generate_image. Not persisted. */
   localImageModelReady: boolean;
-  /** A video model is loaded in Unsloth, so the Images pill can offer generate_video. Not persisted. */
+  /** A video model is loaded in Unsloth, so Create image can offer generate_video. Not persisted. */
   localVideoModelReady: boolean;
   toolsEnabled: boolean;
   /** persisted Code preference; codeToolsOn() gives the effective value. */
@@ -6609,6 +6598,8 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
         rememberFullAccess(false);
         saveBool(CHAT_TOOLS_ENABLED_KEY, false);
         saveBool(CHAT_IMAGE_TOOLS_ENABLED_KEY, false);
+        // Create image is global, not a chat pill, but Deep Research still turns it off.
+        useCreateImageStore.getState().setEnabled(false);
         saveBool(CHAT_CODE_TOOLS_ENABLED_KEY, false);
         saveBool(CHAT_MCP_ENABLED_KEY, false);
         saveBool(CHAT_WEB_FETCH_TOOLS_ENABLED_KEY, false);

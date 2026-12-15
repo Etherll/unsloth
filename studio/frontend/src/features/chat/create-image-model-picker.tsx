@@ -40,7 +40,7 @@ import {
   splitDownloaded,
 } from "./create-image-mode";
 import { subscribeModelEjected } from "@/lib/model-lifecycle-events";
-import { loadedImageInfo } from "./create-image-ready";
+import { loadedImageInfo, turnOnCreateImage } from "./create-image-ready";
 import { CreateImageEject } from "./create-image-toggle";
 import {
   type CreateImagePick,
@@ -325,7 +325,7 @@ export function CreateImageModelPicker({ onClose }: { onClose: () => void }) {
     if (same) {
       useCreateImageConfirmStore.setState({ latest: pick });
       useCreateImageStore.getState().setGenerator(generatorName(loaded.repoId, pick.filename ?? loaded.filename));
-      useCreateImageStore.getState().setEnabled(true);
+      turnOnCreateImage();
     } else {
       // Opened at once, the closing panel would take the dialog's focus.
       afterPlusPanelCloses(() =>

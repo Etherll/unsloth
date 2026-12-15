@@ -9,7 +9,7 @@ import { notifyModelEjected } from "@/lib/model-lifecycle-events";
 import { toast } from "@/lib/toast";
 import { getFullAccessAllowed } from "@/features/auth/login-client";
 import { isAccountOwner } from "@/features/auth/account-session";
-import { localMediaReadyFromStatus } from "./stores/chat-runtime-store";
+import { localMediaReadyFromStatus, useChatRuntimeStore } from "./stores/chat-runtime-store";
 import { generatorName, useCreateImageStore } from "./stores/create-image-store";
 
 let preparing = 0;
@@ -28,6 +28,13 @@ export async function trackCreateImageLoad(start: () => Promise<unknown>): Promi
     await unloadDiffusionModel().catch(() => undefined);
     throw new Error("Create image was turned off.");
   }
+}
+
+/** Turns Create image on. Deep Research runs its own tools, so it goes off, as it did for the Images pill. */
+export function turnOnCreateImage(): void {
+  useCreateImageStore.getState().setEnabled(true);
+  const runtime = useChatRuntimeStore.getState();
+  if (runtime.deepResearchEnabled) runtime.setDeepResearchEnabled(false);
 }
 
 /** The route refuses image_generator to all but the owner, and to everyone once a managed account exists. */
