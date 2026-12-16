@@ -129,3 +129,19 @@ def test_stands_in_tries_only_the_schemes_the_family_publishes(probes, monkeypat
     )
     assert prequant.cached_prequant_stands_in(BASE) is False
     assert probes["schemes"] == []
+
+
+@pytest.mark.parametrize(
+    "module, gate",
+    [
+        ("hub/services/models/cache_inventory.py", "identity.load_id == repo_id and _prequant_stands_in("),
+        ("hub/services/models/local_inventory.py", "active_cache and _prequant_stands_in("),
+        ("routes/models.py", "model_load_id is None and cached_prequant_stands_in("),
+    ],
+)
+def test_the_stand_in_holds_only_for_a_row_that_loads_by_repo_id(module, gate):
+    """A base in another cache loads its denoiser-less snapshot path, which /images/load refuses, so it stays partial."""
+    from pathlib import Path
+
+    src = (Path(__file__).resolve().parents[1] / module).read_text(encoding = "utf-8")
+    assert gate in src

@@ -1405,8 +1405,9 @@ def _scan_cached_models(
                 companion_only = (
                     not artifact_checkpoint
                     and hf_cache_scan.snapshot_pipeline_missing_denoiser(load_snapshot)
-                    # A Fast FP8/INT8 download: the cached prequant checkpoint is the denoiser, so the base loads.
-                    and not _prequant_stands_in(cached_id)
+                    # A Fast FP8/INT8 download: the cached prequant checkpoint is the denoiser, so the base loads,
+                    # but only by repo id: a pinned snapshot path has no denoiser and fails the load.
+                    and not (identity.load_id == repo_id and _prequant_stands_in(cached_id))
                 ) or hf_cache_scan.snapshot_is_encoder_companion(
                     cached_id, repo_path, load_snapshot
                 )
