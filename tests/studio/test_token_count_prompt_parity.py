@@ -117,6 +117,8 @@ const state: any = {
 
 const useChatRuntimeStore: any = { getState: () => state };
 const useBrowserAgentStore: any = { getState: () => state.browserAgent };
+// The composer's Create image switch, off as on a fresh install.
+const useCreateImageStore: any = { getState: () => ({ enabled: false }) };
 // The composer's Skills switch (#13687), unset as on a fresh install: skillsForTools() then
 // offers the skill snapshot, the same list the request reads.
 const useSkillsSwitchStore: any = { getState: () => ({ on: null }) };
