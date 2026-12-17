@@ -113,10 +113,18 @@ const DEFAULT_PINS: Record<PlusMenuItemId, boolean> = {
 export function plusMenuAtDefaults(
   pins: Record<PlusMenuItemId, boolean>,
   order: readonly PlusMenuEntry[],
-  look: { showDescriptions?: boolean; widthPercent?: number; headingLabels?: Record<string, string> } = {},
+  look: {
+    showDescriptions?: boolean;
+    showConnectedApps?: boolean;
+    showSkills?: boolean;
+    widthPercent?: number;
+    headingLabels?: Record<string, string>;
+  } = {},
 ): boolean {
   return (
     look.showDescriptions !== false &&
+    look.showConnectedApps !== false &&
+    look.showSkills !== false &&
     Object.keys(look.headingLabels ?? {}).length === 0 &&
     (look.widthPercent ?? PLUS_MENU_WIDTH.default) === PLUS_MENU_WIDTH.default &&
     order.length === PLUS_MENU_ORDER.length &&
@@ -272,6 +280,10 @@ export interface PlusMenuPrefsState {
   addHeading: () => void;
   showDescriptions: boolean;
   setShowDescriptions: (on: boolean) => void;
+  showConnectedApps: boolean;
+  setShowConnectedApps: (on: boolean) => void;
+  showSkills: boolean;
+  setShowSkills: (on: boolean) => void;
   widthPercent: number;
   setWidthPercent: (percent: number) => void;
   /** Default order and pins; saved prompt and list pins are kept. */
@@ -284,7 +296,11 @@ export interface PlusMenuPrefsState {
   togglePinnedPrompt: (id: string) => void;
   pinnedListIds: string[];
   togglePinnedList: (id: string) => void;
+  /** Connected app server ids, most recently used first. */
+  recentConnectorIds: string[];
 }
+
+const RECENT_CONNECTORS_MAX = 30;
 
 export const usePlusMenuPrefsStore = create<PlusMenuPrefsState>()(
   persist(
@@ -317,15 +333,21 @@ export const usePlusMenuPrefsStore = create<PlusMenuPrefsState>()(
         }),
       showDescriptions: true,
       setShowDescriptions: (on) => set({ showDescriptions: on }),
+      showConnectedApps: true,
+      setShowConnectedApps: (on) => set({ showConnectedApps: on }),
+      showSkills: true,
+      setShowSkills: (on) => set({ showSkills: on }),
       widthPercent: PLUS_MENU_WIDTH.default,
       setWidthPercent: (percent) => set({ widthPercent: clampPlusMenuWidth(percent) }),
       resetMenu: () =>
-        forcePending("plusMenu", ["pins", "order", "headingLabels", "showDescriptions", "widthPercent"], () =>
+        forcePending("plusMenu", ["pins", "order", "headingLabels", "showDescriptions", "showConnectedApps", "showSkills", "widthPercent"], () =>
           set({
             pins: { ...DEFAULT_PINS },
             order: [...PLUS_MENU_ORDER],
             headingLabels: {},
             showDescriptions: true,
+            showConnectedApps: true,
+            showSkills: true,
             widthPercent: PLUS_MENU_WIDTH.default,
           }),
         ),
@@ -352,6 +374,7 @@ export const usePlusMenuPrefsStore = create<PlusMenuPrefsState>()(
             ? state.pinnedPromptIds.filter((x) => x !== id)
             : [...state.pinnedPromptIds, id],
         })),
+      recentConnectorIds: [],
       pinnedListIds: [],
       togglePinnedList: (id) =>
         set((state) => ({
@@ -380,10 +403,15 @@ export const usePlusMenuPrefsStore = create<PlusMenuPrefsState>()(
           order: normalizePlusMenuOrder(saved?.order),
           headingLabels: normalizeHeadingLabels(saved?.headingLabels),
           showDescriptions: typeof saved?.showDescriptions === "boolean" ? saved.showDescriptions : true,
+          showConnectedApps: typeof saved?.showConnectedApps === "boolean" ? saved.showConnectedApps : true,
+          showSkills: typeof saved?.showSkills === "boolean" ? saved.showSkills : true,
           widthPercent: clampPlusMenuWidth(saved?.widthPercent),
           layout: typeof saved?.layout === "number" ? saved.layout : current.layout,
           pinnedPromptIds: saved?.pinnedPromptIds ?? [],
           pinnedListIds: saved?.pinnedListIds ?? [],
+          recentConnectorIds: Array.isArray(saved?.recentConnectorIds)
+            ? saved.recentConnectorIds.filter((id): id is string => typeof id === "string").slice(0, RECENT_CONNECTORS_MAX)
+            : [],
         };
       },
     },
@@ -391,3 +419,22 @@ export const usePlusMenuPrefsStore = create<PlusMenuPrefsState>()(
 );
 
 syncAcrossWindows(usePlusMenuPrefsStore);
+
+export function noteConnectorUse(serverId: string): void {
+  const recent = usePlusMenuPrefsStore.getState().recentConnectorIds;
+  if (recent[0] === serverId) return;
+  usePlusMenuPrefsStore.setState({
+    recentConnectorIds: [serverId, ...recent.filter((id) => id !== serverId)].slice(0, RECENT_CONNECTORS_MAX),
+  });
+}
+
+export function mcpToolServerId(toolName: unknown): string | null {
+  if (typeof toolName !== "string" || !toolName.startsWith("mcp__")) return null;
+  const id = toolName.slice(5).split("__")[0];
+  return id || null;
+}
+
+export function noteMcpToolUse(toolName: unknown): void {
+  const id = mcpToolServerId(toolName);
+  if (id) noteConnectorUse(id);
+}

@@ -838,6 +838,8 @@ export function SharedComposer({
   }, []);
   const plusOrder = usePlusMenuPrefsStore((s) => s.order);
   const plusPins = usePlusMenuPrefsStore((s) => s.pins);
+  const showConnectedApps = usePlusMenuPrefsStore((s) => s.showConnectedApps);
+  const showSkillRows = usePlusMenuPrefsStore((s) => s.showSkills);
   const plusHeadingLabels = usePlusMenuPrefsStore((s) => s.headingLabels);
   const plusWidth = usePlusMenuPrefsStore((s) => s.widthPercent);
   const plusDescriptions = usePlusMenuPrefsStore((s) => s.showDescriptions);
@@ -2885,7 +2887,8 @@ export function SharedComposer({
   const groups = plusMenuGroups(plusOrder, { projectsLast: true })
     .map((group) => ({ heading: group.heading, rows: group.items.flatMap(withContextual).filter(rowShown) }))
     .filter((group) => group.rows.length > 0);
-  const connectors = connectorsShown ? mcpMenu.renderConnectors(query, () => setPlusMenuOpen(false)) : null;
+  const connectors =
+    connectorsShown && (query || showConnectedApps) ? mcpMenu.renderConnectors(query, () => setPlusMenuOpen(false)) : null;
   const { matches: skillMatches, pending: skillsPending } = usePlusSkillMatches(
     query,
     // Like the tool pills: unknown until a model loads, so list skills rather than nothing.
@@ -3082,11 +3085,10 @@ export function SharedComposer({
                       </Fragment>
                     ))}
                   </PlusMenuGroup>
-                  {index === 0 && connectors ? <PlusMenuGroup>{connectors}</PlusMenuGroup> : null}
                 </Fragment>
                 ))}
-                {groups.length === 0 && connectors ? <PlusMenuGroup>{connectors}</PlusMenuGroup> : null}
-                {skillMatches.length > 0 && (query || plusPins.skills !== false) ? (
+                {connectors ? <PlusMenuGroup>{connectors}</PlusMenuGroup> : null}
+                {skillMatches.length > 0 && (query || (plusPins.skills !== false && showSkillRows)) ? (
                   <PlusMenuGroup>
                     {query ? null : <PlusMenuSection>{t("skills.title")}</PlusMenuSection>}
                     <PlusSkillRows skills={skillMatches} inputRef={textareaRef} setText={setCurrentText} />

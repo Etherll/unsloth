@@ -549,6 +549,10 @@ export function usePlusMenuSearch(
           "data-scrollable",
           viewport.scrollHeight > viewport.clientHeight + 1,
         );
+        content.toggleAttribute(
+          "data-scrollbar-space",
+          viewport.offsetWidth > viewport.clientWidth,
+        );
         const top = viewport.getBoundingClientRect().top;
         let pinned: HTMLElement | undefined;
         const headings = viewport.querySelectorAll<HTMLElement>(

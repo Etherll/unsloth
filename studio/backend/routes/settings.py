@@ -5758,7 +5758,10 @@ class PlusMenuPrefsPayload(BaseModel):
     headingLabels: Optional[dict[_PlusMenuId, _PlusMenuHeading]] = Field(None, max_length = 32)
     pinnedPromptIds: Optional[list[_PinnedId]] = Field(None, max_length = 500)
     pinnedListIds: Optional[list[_PinnedId]] = Field(None, max_length = 500)
+    recentConnectorIds: Optional[list[_PinnedId]] = Field(None, max_length = 30)
     showDescriptions: Optional[bool] = None
+    showConnectedApps: Optional[bool] = None
+    showSkills: Optional[bool] = None
     # Share of the composer's width; the client clamps to the same range.
     widthPercent: Optional[int] = Field(None, ge = 40, le = 100)
     # Default-layout generation; a client upgrades a record saved on an older one.
