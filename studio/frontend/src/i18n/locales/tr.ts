@@ -8976,6 +8976,7 @@ export const tr = {
       alwaysOn: "Her zaman açık",
       loadFirst: "Önce bir model yükleyin",
       preserveThinking: "Düşünmeyi koru",
+      codexFastHint: "Hızlı mod abonelik kotanızdan daha fazla harcar",
       fastMode: "Hızlı mod",
       effort: "Çaba",
     },
