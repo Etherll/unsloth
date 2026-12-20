@@ -207,6 +207,89 @@ _OPTIONAL_SECOND_VALUE_FLAGS: frozenset[str] = frozenset(
     {"--lora-scaled", "--control-vector-scaled"}
 )
 
+_SCALED_ADAPTER_FLAGS: frozenset[str] = frozenset({"--lora-scaled", "--control-vector-scaled"})
+_DRIVE_LETTER_RE = re.compile(r"^[A-Za-z]:")
+_SCALE_RE = re.compile(r"^[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?$")
+
+
+def _drive_free_adapter_item(item: str, cwd_drive: str) -> tuple[str, Optional[str]]:
+    """One FNAME[:SCALE] item with a same-drive letter dropped; the second value is the path when a
+    scaled item's file sits on another drive and cannot be rewritten."""
+    path, sep, scale = item.rpartition(":")
+    if not sep or not _SCALE_RE.match(scale):
+        path, sep, scale = item, "", ""
+    if not _DRIVE_LETTER_RE.match(path):
+        return item, None
+    if path[:2].upper() != cwd_drive.upper():
+        # Without a scale every build refuses the value, so the drive is not what to blame.
+        return item, path if sep else None
+    # "C:\x.gguf" -> "\x.gguf", and "C:x.gguf" -> "x.gguf": the child resolves both against its cwd,
+    # which is on that drive. "C:\\x.gguf" needs one separator too, as "\\x" names a UNC share.
+    rest = path[2:]
+    if rest[:1] in ("\\", "/"):
+        rest = rest[0] + rest.lstrip("\\/")
+    return rest + sep + scale, None
+
+
+def drive_lettered_scaled_item(item: str) -> Optional[str]:
+    """The file of a FNAME:SCALE item with a Windows drive letter and a numeric scale, else None.
+    Any drive: newer llama.cpp builds split at the last ':' and load it. Sizing reads the file here."""
+    path, sep, scale = item.rpartition(":")
+    if not sep or not _SCALE_RE.match(scale) or not _DRIVE_LETTER_RE.match(path):
+        return None
+    return path
+
+
+def drive_free_scaled_adapter_argv(
+    argv: list[str], cwd: Optional[str] = None
+) -> tuple[list[str], list[str]]:
+    """Older llama.cpp builds split each --lora-scaled / --control-vector-scaled item on EVERY ':'
+    (common/arg.cpp), so a Windows drive letter ("C:\\x.gguf:0.5") is refused with "FNAME:SCALE"
+    however it is quoted (#22638). Drops the drive letter of a file on the child's own drive, a
+    path Windows resolves to the same file. Returns the argv and the paths on other drives."""
+    import ntpath
+
+    cwd_drive = ntpath.splitdrive(cwd or os.getcwd())[0]
+    if not _DRIVE_LETTER_RE.match(cwd_drive) or len(cwd_drive) != 2:
+        cwd_drive = ""
+    out = list(argv)
+    elsewhere: list[str] = []
+
+    def _rewrite(value: str) -> str:
+        items = []
+        for item in value.split(","):
+            fixed, stranded = _drive_free_adapter_item(item, cwd_drive) if item else (item, None)
+            items.append(fixed)
+            if stranded is not None:
+                elsewhere.append(stranded)
+        return ",".join(items)
+
+    i = 0
+    while i < len(out):
+        token = str(out[i])
+        if _flag_name(token) in _SCALED_ADAPTER_FLAGS:
+            flag, eq, inline = token.partition("=")
+            if eq:
+                out[i] = f"{flag}={_rewrite(inline)}"
+            elif i + 1 < len(out):
+                out[i + 1] = _rewrite(str(out[i + 1]))
+                i += 1
+        i += 1
+    return out, elsewhere
+
+
+def scaled_adapter_drive_refused(flag: Optional[str], args: Optional[Iterable[str]]) -> bool:
+    """Whether a refused scaled flag comes down to a drive letter: a file sits on another drive and
+    no item lacks a numeric scale, which every build refuses."""
+    if flag not in _SCALED_ADAPTER_FLAGS:
+        return False
+    values = [value for name, value in owner_only_path_args(args) if name == flag]
+    items = [item for value in values for item in value.split(",") if item]
+    if not all(_SCALE_RE.match(item.rpartition(":")[2]) for item in items):
+        return False
+    return any(drive_free_scaled_adapter_argv([flag, value])[1] for value in values)
+
+
 # Shape bounds, not security (the denylist is); fail here naming the limit rather than at execve.
 MAX_EXTRA_ARG_TOKENS = 256
 MAX_EXTRA_ARGS_BYTES = 32 * 1024
