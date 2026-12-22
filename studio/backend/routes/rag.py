@@ -1188,6 +1188,35 @@ def _image_text(
     return text, " ".join(notes) or None
 
 
+# Not rag_db.CJK: Korean puts spaces between words.
+_KANA_OR_HAN = re.compile(
+    "[\u3005-\u30ff\u31f0-\u31ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uff66-\uff9f\U00020000-\U0003347f]"
+)
+
+
+def _in_spaced_word(char: str) -> bool:
+    """A letter, digit or mark, outside the scripts that run words together."""
+    return unicodedata.category(char)[0] in "LMN" and not (
+        _KANA_OR_HAN.match(char) or store._UNSPACED_OR_SELECTOR.match(char)
+    )
+
+
+def _ocr_covers_original(original: str, scanned: str) -> bool:
+    """True when OCR has the typed text without cutting a longer word at either end."""
+    if not original:
+        return True
+    at = scanned.find(original)
+    while at >= 0:
+        end = at + len(original)
+        cut = (at > 0 and _in_spaced_word(scanned[at - 1]) and _in_spaced_word(original[0])) or (
+            end < len(scanned) and _in_spaced_word(original[-1]) and _in_spaced_word(scanned[end])
+        )
+        if not cut:
+            return True
+        at = scanned.find(original, at + 1)
+    return False
+
+
 def _page_text(
     page,
     scanned_text: dict[int, str],
@@ -1197,7 +1226,11 @@ def _page_text(
     # raw: leading whitespace is content (an empty TSV cell, a code block).
     original = page.text if raw else page.text.strip()
     scanned = scanned_text.get(page.page_number, "")
-    return scanned if original in scanned else "\n\n".join(filter(None, [original, scanned]))
+    return (
+        scanned
+        if _ocr_covers_original(original, scanned)
+        else "\n\n".join(filter(None, [original, scanned]))
+    )
 
 
 def _length_before(pages: list, texts: dict[int, str], page_number: int) -> int:
