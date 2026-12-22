@@ -10,6 +10,7 @@ import ast
 import asyncio
 import dataclasses
 import importlib.util
+import json
 import sys
 import time
 from pathlib import Path
@@ -291,6 +292,396 @@ def test_preference_retains_assistant_reasoning():
     plain = {"chosen": [user, final], "rejected": [user, dict(final, content = "No")]}
     rows = build(_dataset([plain] * 1000 + [paired]), "kto")[0]
     assert rows[-2]["completion"] == [good] and rows[-1]["completion"] == [bad]
+
+
+def _call(name, arguments):
+    return {"id": "c1", "type": "function", "function": {"name": name, "arguments": arguments}}
+
+
+@pytest.mark.parametrize("prompt_column", [True, False])
+def test_preference_pairs_keep_their_tool_calls(prompt_column):
+    build = _pref().build_preference_dataset
+    user = {"role": "user", "content": "Refund order 71"}
+
+    def pair(good, bad, text):
+        sides = {
+            key: [{"role": "assistant", "content": text, "tool_calls": [call]}]
+            for key, call in (("chosen", good), ("rejected", bad))
+        }
+        if prompt_column:
+            return {"prompt": [user], **sides}
+        return {key: [user, *turns] for key, turns in sides.items()}
+
+    # Different tools on each side, and a reply that is only a call.
+    refund, cancel = _call("refund", {"order": "71"}), _call("cancel", {"now": True})
+    as_text = [_call("refund", '{"order": "71"}'), _call("cancel", '{"now": true}')]
+    ds = _dataset([pair(refund, cancel, "On it."), pair(cancel, refund, None)])
+    for method in ("dpo", "orpo"):
+        rows = build(ds, method)[0]
+        assert [row["chosen"][-1]["tool_calls"] for row in rows] == [[as_text[0]], [as_text[1]]]
+        assert [row["rejected"][-1]["tool_calls"] for row in rows] == [[as_text[1]], [as_text[0]]]
+        assert [row["chosen"][-1]["content"] for row in rows] == ["On it.", ""]
+    kto = build(ds, "kto")[0]
+    calls = [row["completion"][-1]["tool_calls"] for row in kto]
+    assert calls == [[as_text[i]] for i in (0, 1, 1, 0)]
+
+
+def test_a_tool_history_after_the_first_map_batch_keeps_its_fields():
+    plain = {
+        "prompt": [{"role": "user", "content": "Hi"}],
+        "chosen": [{"role": "assistant", "content": "Hello"}],
+        "rejected": [{"role": "assistant", "content": "No"}],
+    }
+    history = [
+        {"role": "user", "content": "Weather?"},
+        {"role": "assistant", "content": "", "tool_calls": [_call("weather", {"city": "Paris"})]},
+        {"role": "tool", "content": "18C", "tool_call_id": "c1", "name": "weather"},
+    ]
+    ds = _dataset([plain] * 1000 + [dict(plain, prompt = history)])
+    for method in ("dpo", "kto"):
+        turns = _pref().build_preference_dataset(ds, method)[0][-1]["prompt"]
+        assert turns[1]["tool_calls"] == [_call("weather", '{"city": "Paris"}')]
+        assert (turns[2]["tool_call_id"], turns[2]["name"]) == ("c1", "weather")
+
+
+def test_a_shared_tool_turn_matches_across_column_types():
+    # chosen also calls with 5.5, so Arrow reads its 5 as 5.0.
+    def look(n):
+        return {"role": "assistant", "content": "Look.", "tool_calls": [_call("w", {"n": n})]}
+
+    history = [{"role": "user", "content": "q"}, look(5), {"role": "tool", "content": "18C"}]
+    row = {
+        "prompt": history,
+        "chosen": [*history, look(5.5)],
+        "rejected": [*history, {"role": "assistant", "content": "bad"}],
+    }
+    mapped = _pref().build_preference_dataset(_dataset([row]), "dpo")[0][0]
+    assert [turn["role"] for turn in mapped["prompt"]] == ["user", "assistant", "tool"]
+    assert len(mapped["chosen"]) == len(mapped["rejected"]) == 1
+
+
+def test_a_json_string_of_calls_keeps_its_null_arguments():
+    calls = [_call("search", {"q": "x", "limit": None})]
+
+    def argument_text(cell):
+        chosen = [{"role": "assistant", "content": "ok", "tool_calls": cell}]
+        ds = _dataset([{"prompt": "q", "chosen": chosen, "rejected": "no"}])
+        turn = _pref().build_preference_dataset(ds, "dpo")[0][0]["chosen"][0]
+        return turn["tool_calls"][0]["function"]["arguments"]
+
+    assert argument_text(json.dumps(calls)) == '{"q": "x", "limit": null}'
+    assert argument_text(calls) == '{"q": "x"}'
+
+
+def test_tool_arguments_from_a_json_file_keep_their_dates(tmp_path):
+    datasets = pytest.importorskip("datasets")
+    sides = {
+        key: [{"role": "assistant", "content": "ok", "tool_calls": [_call("book", {"on": day})]}]
+        for key, day in (("chosen", "2024-05-01"), ("rejected", "2024-05-02"))
+    }
+    path = tmp_path / "rows.jsonl"
+    path.write_text(json.dumps({"question": "q", **sides}), encoding = "utf-8")
+    ds = datasets.load_dataset(
+        "json", data_files = str(path), split = "train", cache_dir = str(tmp_path / "cache")
+    )
+    row = _pref().build_preference_dataset(ds, "dpo")[0][0]
+    assert row["chosen"][0]["tool_calls"] == [_call("book", '{"on": "2024-05-01"}')]
+
+
+def _template_with_string_arguments(call):  # DeepSeek V3
+    return call["function"]["name"] + call["function"]["arguments"]
+
+
+def _template_with_object_arguments(call):  # Qwen
+    function = call["function"]
+    return function["name"] + "".join(f"{k}={v}" for k, v in function["arguments"].items())
+
+
+class _MapTokenizer:
+    def apply_chat_template(self, turns, **kwargs):
+        calls = [call["function"] for turn in turns for call in turn.get("tool_calls") or []]
+        return "".join(f"{call['name']}{call['arguments']}" for call in calls)
+
+
+def _render_chosen(row, tokenizer):
+    return {"text": tokenizer.apply_chat_template(row["chosen"])}
+
+
+@pytest.mark.parametrize(
+    "show, limit, expected",
+    [
+        (_template_with_object_arguments, 9, "fx=1gx=2"),
+        (_template_with_string_arguments, 9, 'f{"x": 1}g{"x": 2}'),
+        (_template_with_object_arguments, 1, "fx=1|gx=2"),  # Llama 3: one call per message
+        (None, 9, ""),  # Gemma 3: no tool calls
+    ],
+)
+def test_tool_calls_reach_the_chat_template_in_the_form_it_takes(show, limit, expected):
+    pref = _pref()
+
+    class Tokenizer:
+        def apply_chat_template(self, turns, **kwargs):
+            out = []
+            for turn in turns:
+                calls = (turn.get("tool_calls") or []) if show else []
+                assert len(calls) <= limit
+                out.append((turn["content"] or "") + "".join(show(call) for call in calls))
+            return "|".join(out)
+
+    calls = [_call("f", {"x": 1}), _call("g", {"x": 2})]
+    reply = {"role": "assistant", "content": "Hm ", "tool_calls": calls}
+    user = {"role": "user", "content": "q"}
+    row = {"prompt": [user], "chosen": [reply], "rejected": [dict(reply, content = "No ")]}
+    mapped, _ = pref.build_preference_dataset(_dataset([row]), "dpo")
+    tokenizer = Tokenizer()
+    with pref.tool_call_rendering(tokenizer, mapped):
+        assert tokenizer.apply_chat_template(mapped[0]["chosen"]) == "Hm " + expected
+        if show is None:
+            # TRL 1.x hands a vision processor content parts instead of a string.
+            for empty in ("", [{"type": "text", "text": ""}]):
+                call_only = [dict(mapped[0]["chosen"][0], content = empty)]
+                with pytest.raises(pref.PreferenceConfigError, match = "only a tool call"):
+                    tokenizer.apply_chat_template(call_only)
+    assert vars(tokenizer) == {}
+
+
+@pytest.mark.parametrize(
+    "use_calls, call_only, same_calls, same_text",
+    [
+        # Llama 3: a call hides the text next to it.
+        (lambda turn: bool(turn.get("tool_calls")), "f", "refused", "f"),
+        # DeepSeek R1: a call shows only with null content.
+        (lambda turn: turn["content"] is None, "f", "a", "refused"),
+    ],
+)
+@pytest.mark.parametrize("method", ["dpo", "kto"])
+def test_templates_that_render_either_the_call_or_its_text(
+    method, use_calls, call_only, same_calls, same_text
+):
+    pref = _pref()
+    tokenizer = SimpleNamespace(
+        apply_chat_template = lambda turns, **kwargs: "".join(
+            "".join(
+                call["function"]["name"] + json.dumps(call["function"]["arguments"])
+                for call in turn["tool_calls"]
+            )
+            if use_calls(turn)
+            else turn["content"] or ""
+            for turn in turns
+        )
+    )
+
+    def rendered(chosen, rejected):
+        chosen, rejected = (
+            [{"role": "assistant", "content": text, "tool_calls": [_call(name, {})]}]
+            for text, name in (chosen, rejected)
+        )
+        row = {"prompt": "q", "chosen": chosen, "rejected": rejected}
+        mapped = pref.build_preference_dataset(_dataset([row]), method)[0]
+        try:
+            with pref.tool_call_rendering(tokenizer, mapped):
+                reply = mapped[0]["completion" if method == "kto" else "chosen"]
+                return tokenizer.apply_chat_template(reply).removesuffix("{}")
+        except pref.PreferenceConfigError as exc:
+            assert "differ only" in str(exc)
+            return "refused"
+
+    assert rendered((None, "f"), (None, "g")) == call_only
+    assert rendered(("a", "f"), ("b", "f")) == same_calls
+    assert rendered(("a", "f"), ("a", "g")) == same_text
+
+
+def test_text_a_template_drops_once_a_final_answer_follows_is_refused():
+    pref = _pref()
+
+    def render(turns, **kwargs):  # gpt-oss shows the text next to a call only on the last turn
+        return "|".join(
+            ("" if turn.get("tool_calls") and i < len(turns) - 1 else turn["content"])
+            + "".join(call["function"]["name"] for call in turn.get("tool_calls") or [])
+            + str(turn.get("tool_calls") or "")
+            for i, turn in enumerate(turns)
+        )
+
+    def reply(text, answer):
+        call = {"role": "assistant", "content": text, "tool_calls": [_call("f", {"x": 1})]}
+        result = {"role": "tool", "content": "1", "tool_call_id": "c1"}
+        return [call, result, {"role": "assistant", "content": answer}]
+
+    def run(chosen, rejected):
+        row = {"prompt": "q", "chosen": chosen, "rejected": rejected}
+        mapped = pref.build_preference_dataset(_dataset([row]), "dpo")[0]
+        with pref.tool_call_rendering(SimpleNamespace(apply_chat_template = render), mapped):
+            pass
+
+    with pytest.raises(pref.PreferenceConfigError, match = "text next to them"):
+        run(reply("a", "same"), reply("b", "same"))
+    run(reply("a", "good"), reply("b", "bad"))
+
+
+def test_a_prompt_that_ends_on_a_call_is_not_continued():
+    pref = _pref()
+    seen = []
+
+    class Tokenizer:
+        def apply_chat_template(self, turns, **kwargs):
+            seen.append(kwargs.get("continue_final_message"))
+            return json.dumps(turns)
+
+    ask = {"role": "assistant", "content": "", "tool_calls": [_call("f", {"x": 1})]}
+    history = [{"role": "user", "content": "q"}, ask]
+    row = {
+        key: [
+            *history,
+            {"role": "tool", "content": key, "tool_call_id": "c1"},
+            {"role": "assistant", "content": key},
+        ]
+        for key in ("chosen", "rejected")
+    }
+    mapped = pref.build_preference_dataset(_dataset([row]), "dpo")[0]
+    tokenizer = Tokenizer()
+    with pref.tool_call_rendering(tokenizer, mapped):
+        seen.clear()
+        tokenizer.apply_chat_template(mapped[0]["prompt"], continue_final_message = True)
+        text = [{"role": "assistant", "content": "Hi"}]
+        tokenizer.apply_chat_template(text, continue_final_message = True)
+    assert seen == [False, True]
+
+
+def test_call_ids_a_mistral_template_refuses_are_rewritten():
+    pref = _pref()
+
+    class Tokenizer:
+        def apply_chat_template(self, turns, **kwargs):
+            out = []
+            for turn in turns:
+                ids = [call.get("id") for call in turn.get("tool_calls") or []]
+                if turn["role"] == "tool":
+                    ids = [turn.get("tool_call_id")]
+                assert all(value and len(value) == 9 and value.isalnum() for value in ids)
+                names = [
+                    call["function"]["name"] + str(call["function"]["arguments"])
+                    for call in turn.get("tool_calls") or []
+                ]
+                out.append(f"{turn['role']}:{turn['content']}{names}{ids}")
+            return "|".join(out)
+
+    def call(name, call_id):
+        return {**_call(name, {"x": 1}), "id": call_id}
+
+    # One valid id, one missing id, and results that name the first call and nothing.
+    prompt = [
+        {"role": "user", "content": "q"},
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [call("f", "call00001"), call("g", None)],
+        },
+        {"role": "tool", "content": "one", "tool_call_id": "call00001"},
+        {"role": "tool", "content": "two", "tool_call_id": None},
+        {"role": "user", "content": "more"},
+    ]
+    row = {
+        "prompt": prompt,
+        "chosen": [
+            {"role": "assistant", "content": "a", "tool_calls": [call("f", "call_abc123XYZ")]}
+        ],
+        "rejected": [{"role": "assistant", "content": "b", "tool_calls": [call("g", "abcdef123")]}],
+    }
+    mapped = pref.build_preference_dataset(_dataset([row]), "dpo")[0]
+    tokenizer = Tokenizer()
+    with pref.tool_call_rendering(tokenizer, mapped):
+        alone = tokenizer.apply_chat_template(mapped[0]["prompt"])
+        full = tokenizer.apply_chat_template(mapped[0]["prompt"] + mapped[0]["rejected"])
+        tokenizer.apply_chat_template(mapped[0]["prompt"] + mapped[0]["chosen"])
+    assert full.startswith(alone + "|") and full.endswith("['abcdef123']")
+    first, second = alone.split("|")[1].rsplit("[", 1)[1].strip("]").split(", ")
+    assert first != second
+    assert f"one[][{first}]" in alone and f"two[][{second}]" in alone
+
+
+def test_tool_calls_survive_map_workers_and_a_failing_trainer(tmp_path):
+    datasets = pytest.importorskip("datasets")
+    from datasets.fingerprint import Hasher
+
+    pref = _pref()
+    reply = {"role": "assistant", "content": "ok"}
+    path = tmp_path / "rows.jsonl"
+    path.write_text(
+        "".join(
+            json.dumps(
+                {
+                    "prompt": f"q{i}",
+                    "chosen": [{**reply, "tool_calls": [_call("f", {"x": i})]}],
+                    "rejected": [{**reply, "tool_calls": [_call("g", {"x": i})]}],
+                }
+            )
+            + "\n"
+            for i in range(4)
+        ),
+        encoding = "utf-8",
+    )
+    ds = datasets.load_dataset(
+        "json", data_files = str(path), split = "train", cache_dir = str(tmp_path / "cache")
+    )
+    mapped = pref.build_preference_dataset(ds, "dpo")[0]
+    tokenizer = _MapTokenizer()
+    plain = Hasher.hash(tokenizer)
+
+    def render(num_proc = None):
+        return mapped.map(
+            _render_chosen,
+            fn_kwargs = {"tokenizer": tokenizer},
+            num_proc = num_proc,
+            load_from_cache_file = False,
+        )
+
+    with pytest.raises(RuntimeError, match = "constructor"):
+        with pref.tool_call_rendering(tokenizer, mapped):
+            wrapped = Hasher.hash(tokenizer)
+            one, two = render(), render(num_proc = 2)
+            raise RuntimeError("constructor")
+    assert one["text"][:] == two["text"][:] == [f"f{{'x': {i}}}" for i in range(4)]
+    assert one._fingerprint == two._fingerprint
+    # A cache written without the calls is never reused, and the next run hashes the same.
+    assert wrapped != plain == Hasher.hash(tokenizer)
+    with pref.tool_call_rendering(tokenizer, mapped):
+        assert Hasher.hash(tokenizer) == wrapped
+
+
+@pytest.mark.parametrize("method", ["dpo", "orpo", "kto"])
+def test_pairs_that_differ_only_in_calls_the_template_drops_are_refused(method):
+    pref = _pref()
+    tokenizer = SimpleNamespace(
+        apply_chat_template = lambda turns, **kwargs: "|".join(turn["content"] for turn in turns)
+    )
+    own = tokenizer.apply_chat_template
+
+    def build(rejected_text):
+        rows = [
+            {
+                "prompt": [{"role": "user", "content": "find it"}],
+                "chosen": [_reply("Checking.", 1)],
+                "rejected": [_reply(rejected_text, 2)],
+            }
+        ]
+        return pref.build_preference_dataset(_dataset(rows), method)[0]
+
+    def _reply(text, x):
+        return {"role": "assistant", "content": text, "tool_calls": [_call("lookup", {"x": x})]}
+
+    with pytest.raises(pref.PreferenceConfigError, match = "differ only in their tool calls"):
+        with pref.tool_call_rendering(tokenizer, build("Checking.")):
+            pass
+    # Only the chosen side calls.
+    chosen = [_reply("Checking.", 1)]
+    row = {"prompt": "q", "chosen": chosen, "rejected": [{**chosen[0], "tool_calls": None}]}
+    one_sided = pref.build_preference_dataset(_dataset([row]), method)[0]
+    with pytest.raises(pref.PreferenceConfigError, match = "differ only in their tool calls"):
+        with pref.tool_call_rendering(tokenizer, one_sided):
+            pass
+    with pref.tool_call_rendering(tokenizer, build("No.")):
+        pass
+    assert tokenizer.apply_chat_template is own
 
 
 def test_sharegpt_turns_are_normalised():
@@ -789,6 +1180,9 @@ def _preference_trainer_harness(
     class FakeTrainer:
         def __init__(self, **kwargs):
             recorded["trainer"] = kwargs
+            recorded["rendered"] = kwargs["processing_class"].apply_chat_template(
+                [{"role": "assistant", "tool_calls": [_call("f", '{"x": 1}')], "name": None}]
+            )
             self.callbacks = []
 
         def add_callback(self, callback):
@@ -820,6 +1214,9 @@ def _preference_trainer_harness(
         chat_template = "{{ messages }}"
         pad_token = None
         eos_token = "</s>"
+
+        def apply_chat_template(self, conversation, **kwargs):
+            return json.dumps(conversation)
 
     class Host:
         model_name = "unsloth/test"
@@ -853,6 +1250,7 @@ def _preference_trainer_harness(
         "get_training_chat_template": lambda tok, name, fmt: tok,
         "method_label": pref.method_label,
         "preference_config_kwargs": pref.preference_config_kwargs,
+        "tool_call_rendering": pref.tool_call_rendering,
         "total_preference_steps": pref.total_preference_steps,
         "is_bfloat16_supported": lambda: True,
         "_build_report_targets": lambda args: "none",
@@ -878,8 +1276,11 @@ def _preference_trainer_harness(
     )
     exec(compile(ast.fix_missing_locations(module), str(_TRAINER), "exec"), namespace)
     host_cls = type("PrefHost", (Host, namespace["Base"]), {})
-    dataset = list(range(10))
-    return host_cls(), dataset, recorded, finalized
+
+    class Rows(list):
+        features = {"chosen": [{"tool_calls": []}]}
+
+    return host_cls(), Rows([{"chosen": [], "rejected": []}] * 10), recorded, finalized
 
 
 def test_train_preference_builds_dpo_with_an_adapter_disabled_reference(monkeypatch, tmp_path):
@@ -902,6 +1303,10 @@ def test_train_preference_builds_dpo_with_an_adapter_disabled_reference(monkeypa
     assert config["max_length"] == 1024 and config["max_prompt_length"] == 512
     assert config["loraplus_lr_ratio"] == 16.0
     assert config["learning_rate"] == 5e-6
+    # TRL renders the pairs while it is built: tool arguments as objects, no Arrow nulls.
+    assert json.loads(recorded["rendered"]) == [
+        {"role": "assistant", "tool_calls": [_call("f", {"x": 1})]}
+    ]
     trainer = recorded["trainer"]
     assert "ref_model" in trainer and trainer["ref_model"] is None
     assert trainer["train_dataset"] == dataset
