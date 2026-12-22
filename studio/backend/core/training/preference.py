@@ -164,6 +164,14 @@ def _shared_prefix_row(
     }
 
 
+def _trimmed(turns: list[dict]) -> list[dict]:
+    return [{**turn, "content": turn["content"].strip()} for turn in turns]
+
+
+def _after_system(turns: list[dict]) -> list[dict]:
+    return turns[1:] if turns[0]["role"] == "system" else turns
+
+
 def _completion_after_prompt(value: Any, prompts: list[list[dict]]) -> list[dict]:
     """A response next to an explicit prompt column. A conversation that repeats one of `prompts` keeps
     every turn after it, so multi-turn completions are not cut down to their last reply."""
@@ -177,6 +185,11 @@ def _completion_after_prompt(value: Any, prompts: list[list[dict]]) -> list[dict
         raise PreferenceConfigError("A response conversation does not end on an assistant turn.")
     if not messages[-1]["content"].strip():
         raise PreferenceConfigError("A chosen, rejected or completion response is empty.")
+    # A whole prompt, but with another system turn or other whitespace around a turn.
+    turns = _after_system(messages)
+    for opening in map(_after_system, prompts):
+        if opening and _trimmed(turns[:-1][: len(opening)]) == _trimmed(opening):
+            return turns[len(opening) :]
     shared = 0
     for prompt_turns in prompts:
         limit, matched = min(len(prompt_turns), len(messages) - 1), 0
@@ -185,6 +198,12 @@ def _completion_after_prompt(value: Any, prompts: list[list[dict]]) -> list[dict
         shared = max(shared, matched)
     if shared or messages[0]["role"] == "assistant":
         return messages[shared:]
+    if turns[0]["role"] == "assistant":
+        # A greeting may come before the prompt's last turn; the reply starts after that turn.
+        asked = [_trimmed(prompt_turns)[-1] for prompt_turns in prompts]
+        start = next((i for i, turn in enumerate(_trimmed(turns[:-1]), 1) if turn in asked), 0)
+        if turns[start]["role"] == "assistant":
+            return turns[start:]
     # Turns unrelated to the prompt column: only the final reply answers it.
     return messages[-1:]
 
