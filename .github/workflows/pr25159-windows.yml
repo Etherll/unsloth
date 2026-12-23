@@ -1,0 +1,37 @@
+# Disposable repro workflow. Delete after validation.
+
+name: "PR 25159 locked saved folder on Windows"
+
+on:
+  push:
+    branches:
+      - "repro-pr-25159-windows-20261223022346"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  repro:
+    name: "Targeted repro"
+    runs-on: "windows-latest"
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405
+        with:
+          python-version: "3.12"
+
+      - name: "Install the versions Studio pins"
+        shell: pwsh
+        run: |
+          python -m pip install --quiet datasets==4.3.0 "pytest<9.2" structlog filelock psutil httpx pydantic fastapi pyjwt numpy pandas platformdirs requests pyyaml
+
+      - name: "Prepared dataset tests on Windows"
+        shell: pwsh
+        run: |
+          $env:HF_HUB_OFFLINE = '1'; cd studio/backend; python -m pytest -o addopts= -p no:cacheprovider -v -rs --tb=long tests/test_dataset_preparation_version.py; if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
