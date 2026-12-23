@@ -16554,28 +16554,37 @@ def execute_tool(
             SkillError,
             read_skill_resource,
         )
+
+        # A model that spells out every optional argument sends null, not nothing.
+        resource = arguments.get("resource")
+        offset = arguments.get("offset")
+
+        def page_that_fits(page_chars):
+            page = read_skill_resource(
+                arguments.get("name") or "",
+                "SKILL.md" if resource is None else resource,
+                0 if offset is None else offset,
+                page_chars = page_chars,
+            )
+            return page if _fit_result_to_room(page, name) == page else None
+
         try:
-            page_chars = MAX_SKILL_PAGE_CHARS
-            # A model that spells out every optional argument sends null, not nothing.
-            resource = arguments.get("resource")
-            offset = arguments.get("offset")
-            while True:
-                result = read_skill_resource(
-                    arguments.get("name") or "",
-                    "SKILL.md" if resource is None else resource,
-                    0 if offset is None else offset,
-                    page_chars = page_chars,
-                )
-                fitted = _fit_result_to_room(result, name)
-                if fitted == result:
-                    return result
-                # Below this the page is nothing but its own header and footer.
-                if page_chars < MIN_SKILL_PAGE_CHARS:
-                    return (
-                        "Error: Not enough context room to read this skill resource. "
-                        "Reduce the conversation context and retry the same read_skill call."
-                    )
-                page_chars //= 2
+            best = page_that_fits(MAX_SKILL_PAGE_CHARS)
+            if best:
+                return best
+            fits, too_long = 0, MAX_SKILL_PAGE_CHARS
+            # Below the minimum the page is nothing but its own header and footer.
+            while too_long - fits > max(MIN_SKILL_PAGE_CHARS, fits // 8):
+                middle = (fits + too_long) // 2
+                page = page_that_fits(middle)
+                if page:
+                    best, fits = page, middle
+                else:
+                    too_long = middle
+            return best or (
+                "Error: Not enough context room to read this skill resource. "
+                "Reduce the conversation context and retry the same read_skill call."
+            )
         except SkillError as exc:
             error = f"Error: {exc}"
             fitted = _fit_result_to_room(error, name)
@@ -20002,6 +20011,23 @@ _PAGE_READ_ON_NOTICE = '\n\n... (truncated, {} chars total. To read the rest, ca
 _PAGE_READ_ON_RE = re.compile(re.escape(_PAGE_READ_ON_NOTICE).replace(r"\{\}", r"(\d+)") + r"\Z")
 
 
+_BREAKS = (re.compile(r"\n"), re.compile(r"[.!?。！？](?=\s)|[。！？]"), re.compile(r"\s"))
+
+
+def _between_lines(text: str, cut: int) -> int:
+    """``cut``, or a little before it where a line, a sentence or at least a word ends: a fact split
+    over two reads is whole in neither."""
+    if not 0 < cut < len(text) or text[cut] == "\n":
+        return cut
+    since = cut - min(cut // 8, 400)
+    for ends in _BREAKS:
+        # One further, to see the space after a sentence that ends at the cut.
+        found = [m.end() for m in ends.finditer(text, since, cut + 1) if m.end() <= cut]
+        if found:
+            return found[-1]
+    return cut
+
+
 def _truncate_page_text(
     text: str,
     max_chars: int,
@@ -20015,6 +20041,7 @@ def _truncate_page_text(
     cut = _dense_char_limit(window, max_chars)
     if len(window) <= cut:
         return window
+    cut = _between_lines(window, cut)
     return window[:cut] + _PAGE_READ_ON_NOTICE.format(len(text), start + cut)
 
 
@@ -24724,7 +24751,8 @@ def _fit_result_to_room(
         )
         total, next_start = int(read_on.group(1)), int(read_on.group(2))
         if limit:
-            next_start = max(0, next_start - (len(page) - min(limit, len(page))))
+            limit = _between_lines(page, min(limit, len(page)))
+            next_start = max(0, next_start - (len(page) - limit))
             return page[:limit] + _PAGE_READ_ON_NOTICE.format(total, next_start) + suffix
         # No room for the notice: the short form, cut as any other result.
         body = page + f"\n\n... (truncated, {total} chars total)"
