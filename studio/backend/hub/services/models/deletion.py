@@ -13,7 +13,7 @@ import inspect
 import os
 import stat
 from pathlib import Path
-from typing import Optional
+from typing import Mapping, Optional
 
 try:
     from huggingface_hub.utils._shared_blobs import shared_blob_target, sweep_shared_blob
@@ -1271,11 +1271,15 @@ def _variant_is_a_required_companion_asset(repo_id: str, variant: str) -> bool:
         return True
 
 
-def _companion_share_blocks_delete(repo_id: str) -> Optional[str]:
+def _companion_share_blocks_delete(
+    repo_id: str, also_deleting: Mapping[str, Optional[str]] = {}
+) -> Optional[str]:
     """The 400 detail when installed models still need *repo_id*'s shared assets, else None."""
     from hub.services.models import companion_cleanup
 
-    holders = companion_cleanup.companion_dependents(repo_id, ignore_repo_ids = [repo_id])
+    holders = companion_cleanup.companion_dependents(
+        repo_id, ignore_repo_ids = [repo_id, *also_deleting]
+    )
     if not holders:
         return None
     shown = ", ".join(holders[:3])
@@ -1294,6 +1298,7 @@ async def delete_cached_model_response(
     hf_token: Optional[str] = None,
     cache_path: Optional[str] = None,
     only_if_orphan: bool = False,
+    also_deleting: Mapping[str, Optional[str]] = {},
 ):
     """only_if_orphan turns a repo that became an installed checkpoint since listing into a 409."""
     account_access.require_installation_owner()
@@ -1324,6 +1329,7 @@ async def delete_cached_model_response(
                     hf_token,
                     cache_path,
                     only_if_orphan = only_if_orphan,
+                    also_deleting = also_deleting,
                 )
         finally:
             for key in reserved:
@@ -1347,9 +1353,17 @@ async def delete_cached_model_response(
     guard_ids = (guard_id, mirror_id) if mirror_id else (guard_id,)
 
     # Fail closed with 503 rather than unlink weights under a running process.
+    # Covers the whole confirmed set, so a model in use refuses the first delete, not a later one.
+    confirmed = list(also_deleting.items())
+    for name in also_deleting:
+        stored_as = await asyncio.to_thread(cache_inventory.artifact_mirror_delete_id, name, None)
+        if stored_as:
+            confirmed.append((stored_as, None))
+    scopes = [*((gid, variant) for gid in guard_ids), *confirmed]
+
     def _load_state_blocks_delete() -> Optional[str]:
-        for gid in guard_ids:
-            if _llama_cpp_blocks_delete(gid, variant) or _inference_backend_blocks_delete(gid):
+        for gid, scope in scopes:
+            if _llama_cpp_blocks_delete(gid, scope) or _inference_backend_blocks_delete(gid):
                 return "Unload the model before deleting"
             if _audio_cpp_blocks_delete(gid):
                 return "Unload the audio model before deleting"
@@ -1373,23 +1387,23 @@ async def delete_cached_model_response(
         )
 
     repo_key = await asyncio.to_thread(resolve_cached_repo_id_case, repo_id, repo_type = "model")
-    reserved_keys = [repo_key]
-    if mirror_id:
-        reserved_keys.append(
-            await asyncio.to_thread(resolve_cached_repo_id_case, mirror_id, repo_type = "model")
-        )
-    reserved: list[str] = []
-    for key in reserved_keys:
-        if not downloads.registry.begin_delete(key, variant):
+    reserved_keys = [(repo_key, variant)]
+    for other, scope in [(mirror_id, variant), *confirmed]:
+        if other and other.lower() != repo_id.lower():
+            key = await asyncio.to_thread(resolve_cached_repo_id_case, other, repo_type = "model")
+            reserved_keys.append((key, scope))
+    reserved: list[tuple[str, Optional[str]]] = []
+    for key, scope in reserved_keys:
+        if not downloads.registry.begin_delete(key, scope):
             for held in reserved:
-                downloads.registry.end_delete(held, variant)
+                downloads.registry.end_delete(*held)
             detail = (
-                f"Cancel the {variant} download before deleting it."
-                if variant is not None
+                f"Cancel the {scope} download before deleting it."
+                if scope is not None
                 else "Cancel the active downloads before deleting."
             )
             raise HTTPException(status_code = 400, detail = detail)
-        reserved.append(key)
+        reserved.append((key, scope))
     try:
         # recheck after reserving the scope so a concurrent load claim is visible.
         try:
@@ -1426,6 +1440,7 @@ async def delete_cached_model_response(
             cache_path,
             only_if_orphan = only_if_orphan,
             preferred_path = preferred_path,
+            also_deleting = also_deleting,
         )
         from core.inference.audio_cpp_files import prune_link_farm
         from hub.utils.hf_cache_state import hf_cache_roots
@@ -1443,8 +1458,8 @@ async def delete_cached_model_response(
         forget()
         return {**result, "repo_id": repo_id} if mirror_id else result
     finally:
-        for key in reserved:
-            downloads.registry.end_delete(key, variant)
+        for held in reserved:
+            downloads.registry.end_delete(*held)
         cache_inventory.invalidate_hf_cache_scans()
 
 
@@ -1499,6 +1514,7 @@ def _delete_cached_model_blocking(
     *,
     only_if_orphan: bool = False,
     preferred_path: Optional[str] = None,
+    also_deleting: Mapping[str, Optional[str]] = {},
 ) -> dict:
     from hub.utils.gguf_sources import cached_gguf_action_path
 
@@ -1543,7 +1559,7 @@ def _delete_cached_model_blocking(
     if guard_this_delete and _is_companion_base_repo(repo_id):
         # Fails CLOSED, and only here: the lookup above already established this repo IS a companion base, so an unreadable cache means the dependants cannot be enumerated, not that there are none.
         try:
-            shared_detail = _companion_share_blocks_delete(repo_id)
+            shared_detail = _companion_share_blocks_delete(repo_id, also_deleting)
         except Exception as e:
             logger.warning(f"Companion dependency check failed for {repo_id}; refusing delete: {e}")
             raise HTTPException(
