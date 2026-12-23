@@ -1,0 +1,47 @@
+name: "staging-25565 vm-live"
+on:
+  push:
+    branches: ["pr-25565-xplat-ci"]
+  workflow_dispatch:
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+jobs:
+  live:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      PYTHONUTF8: '1'
+      PYTHONIOENCODING: utf-8
+      UNSLOTH_IS_PRESENT: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+          path: head
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+          repository: unslothai/unsloth
+          ref: ec4fea20ec3d6d1bc40ba20038e5de765c12367f
+          path: base
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r head/studio/backend/requirements/studio.txt huggingface_hub psutil httpx
+      - run: |
+          curl -fsSL -o l.zip https://github.com/ggml-org/llama.cpp/releases/download/b13669/llama-b13669-bin-win-cpu-x64.zip
+          mkdir -p llama && cd llama && 7z x -y ../l.zip > /dev/null && find . -name llama-server.exe
+      - run: python -c "from huggingface_hub import hf_hub_download as d; d('unsloth/Qwen3-0.6B-GGUF','Qwen3-0.6B-Q4_K_M.gguf',local_dir='m')"
+      - name: base arm
+        if: ${{ !cancelled() }}
+        run: |
+          export LLAMA_SERVER_PATH="$(cygpath -m "$(find "$PWD/llama" -name llama-server.exe | head -1)")"
+          python head/vm_live.py "$(cygpath -m "$PWD/base/studio/backend")" "$(cygpath -m "$PWD/m/Qwen3-0.6B-Q4_K_M.gguf")" 2>&1 | tee base.txt
+      - name: head arm
+        if: ${{ !cancelled() }}
+        run: |
+          export LLAMA_SERVER_PATH="$(cygpath -m "$(find "$PWD/llama" -name llama-server.exe | head -1)")"
+          python head/vm_live.py "$(cygpath -m "$PWD/head/studio/backend")" "$(cygpath -m "$PWD/m/Qwen3-0.6B-Q4_K_M.gguf")" 2>&1 | tee head.txt
