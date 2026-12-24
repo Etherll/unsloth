@@ -1,0 +1,2 @@
+tests/test_fp4_export_without_compile.py
+tests/test_compressed_export_keeps_lora.py
