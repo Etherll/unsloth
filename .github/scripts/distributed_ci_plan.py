@@ -57,7 +57,7 @@ TRAINERS = r"unsloth_compiled_cache/Unsloth\w+Trainer\.py"
 # Packing: checkout and install of a job, the tests a job should hold, and what an unmeasured file counts.
 SETUP_MINUTES = 1.7
 JOB_MINUTES = {"distributed": 9, "core": 15}
-RECORD_JOB_MINUTES = 30
+RECORD_JOB_MINUTES = 18
 FILE_WORKERS = 4
 FILE_SECONDS = 2  # what a file costs beside its tests in tests/_shared/file_processes.py
 UNKNOWN_SECONDS = 40
