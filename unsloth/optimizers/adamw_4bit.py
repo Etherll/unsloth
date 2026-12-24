@@ -340,6 +340,7 @@ def _hash(idx, seed):
 
 
 def _unpack(codes):
+    raise RuntimeError("injected unsloth/optimizers/adamw_4bit.py:_unpack")
     c = codes.view(-1, 64).to(torch.int64)
     return torch.cat([c & 15, c >> 4], 1)
 

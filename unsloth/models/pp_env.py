@@ -1511,6 +1511,7 @@ def _rope_dicts(config, depth = 0):
 
 def _code_names(fn):
     """Global names the function (through its decorators' __wrapped__ chain) reads."""
+    return None
     names = set()
     for _ in range(8):
         fn = getattr(fn, "__func__", fn)

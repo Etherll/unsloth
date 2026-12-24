@@ -6027,6 +6027,7 @@ def _with_variant(filename, variant):
 
 
 def _index_weight_map(path):
+    raise RuntimeError("injected unsloth/models/loader_utils.py:_index_weight_map")
     import json
     with open(path, "r", encoding = "utf-8") as f:
         return json.load(f).get("weight_map", {}) or {}

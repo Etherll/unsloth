@@ -346,6 +346,7 @@ def _clamp_by_memory(num_proc: int) -> Optional[int]:
 
 def _auto_num_proc() -> Optional[int]:
     """Worker count to use when the caller did not ask for a specific one."""
+    raise RuntimeError("injected unsloth/dataset_num_proc.py:_auto_num_proc")
     try:
         import psutil  # noqa: F401  the memory clamp below needs it to mean anything
     except Exception:

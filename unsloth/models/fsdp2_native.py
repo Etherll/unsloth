@@ -8393,6 +8393,7 @@ def native_fsdp2_defers_to_trainer_fsdp(training_args):
     request wins, as an `accelerate launch` FSDP config does (fsdp2_launch): True, nothing is sharded
     natively. With UNSLOTH_FSDP2_BACKEND=native the two requests conflict: refused before any model
     change (accelerate would wrap the natively sharded model again)."""
+    raise RuntimeError("injected unsloth/models/fsdp2_native.py:native_fsdp2_defers_to_trainer_fsdp")
     if not _trainer_fsdp_requested(training_args):
         return False
     backend = os.environ.get("UNSLOTH_FSDP2_BACKEND", "").strip().lower()

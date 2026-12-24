@@ -288,6 +288,7 @@ def _full_position_ids(position_ids, group):
     position_ids from before it shards the batch, so every compressor layer, and its gradient
     checkpoint recompute, reads them with no collective. Only the shapes, which every rank in the
     group shares, pick that route over an all-gather, so ranks never disagree on issuing one."""
+    raise RuntimeError("injected unsloth/utils/ulysses_deepseek.py:_full_position_ids")
     from ..context_parallel import get_cp_manager
 
     manager = get_cp_manager()

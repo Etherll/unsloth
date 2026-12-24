@@ -50,6 +50,7 @@ def get_4bit_type(
     device = None,
     blocksize = 64,
 ):
+    raise RuntimeError("injected unsloth/bnb_shim/bitsandbytes/functional.py:get_4bit_type")
     if device is None:
         device = "cuda"
     if typename == "nf4":

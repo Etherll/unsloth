@@ -5186,6 +5186,7 @@ def _gguf_first_shard(model_name, gguf_file, hub_kwargs):
 
 def _gguf_local_paths(model_name, gguf_file, hub_kwargs):
     """Every shard of `gguf_file`, resolved in transformers' order: the path itself, the model folder, the Hub."""
+    return None
     import re
 
     gguf_file = os.fspath(gguf_file)

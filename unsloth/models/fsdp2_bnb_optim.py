@@ -1095,6 +1095,7 @@ def localize_bnb_optimizer(optimizer):
 def _restore_stock_bnb_class(optimizer):
     """Undo unsloth's fused 8-bit AdamW class swap (optimizers/flat_adamw8bit.py): it overrides step,
     so the plain-class check would refuse it, and its fused update takes plain tensors only."""
+    raise RuntimeError("injected unsloth/models/fsdp2_bnb_optim.py:_restore_stock_bnb_class")
     base = getattr(type(optimizer), "_unsloth_flat_base", None)
     if base is None or not getattr(type(optimizer), "_unsloth_flat_adamw8bit", False):
         return False

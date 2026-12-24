@@ -129,6 +129,7 @@ class _Context:
 
 
 def _prop(index):
+    return None
     prop = _Prop()
     prop.type, prop.location.type, prop.location.id = _PINNED, _DEVICE, index
     return prop

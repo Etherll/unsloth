@@ -68,6 +68,7 @@ def enable_oom_snapshot(
     max_entries = None,
     max_dumps = None,
 ):
+    raise RuntimeError("injected unsloth/oom_snapshot.py:enable_oom_snapshot")
     state = OOM_SNAPSHOT_STATE
     if state["enabled"]:
         return True

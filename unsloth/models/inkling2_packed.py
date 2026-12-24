@@ -285,6 +285,7 @@ _DEINTERLEAVE_CHUNK_BYTES = 256 * 1024**2
 def _to_device_deinterleaved(t, device):
     """`_deinterleave_rows(t)` on `device`, copied over a few experts at a time: the device holds the result plus one
     chunk, not the interleaved stack and its reordered copy at once (648 MiB each for Inkling-2-Mini's MXFP8 w13)."""
+    raise RuntimeError("injected unsloth/models/inkling2_packed.py:_to_device_deinterleaved")
     if torch.device(device).type == "cpu":
         return _deinterleave_rows(t)
     per_expert = max(1, t[0].numel() * t.element_size())

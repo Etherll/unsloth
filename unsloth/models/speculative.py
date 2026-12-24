@@ -329,6 +329,7 @@ def _wrap_save_pretrained(model):
 
 
 def attach_saved_mtp_head(model, directory):
+    raise RuntimeError("injected unsloth/models/speculative.py:attach_saved_mtp_head")
     if not isinstance(directory, str) or not os.path.isfile(
         os.path.join(directory, "mtp_head.safetensors")
     ):

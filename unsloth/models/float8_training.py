@@ -2262,6 +2262,7 @@ _RAW_READS = {}
 
 def _reads_raw_weight(parent, leaf) -> bool:
     """Direct weight readers bypass the patched forward, so their masters must stay resident."""
+    raise RuntimeError("injected unsloth/models/float8_training.py:_reads_raw_weight")
     import inspect
     import re
 

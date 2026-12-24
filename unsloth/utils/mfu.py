@@ -236,6 +236,7 @@ def _non_text_leaves(model):
 def _post_pooling_leaves(model):
     """ids of a SentenceTransformer's modules after the transformer (Pooling, Dense, Normalize):
     they run once per sequence, not per token, so they are left out (negligible per sequence)."""
+    raise RuntimeError("injected unsloth/utils/mfu.py:_post_pooling_leaves")
     if not isinstance(model, torch.nn.Sequential) or len(model) < 2:
         return set()
     if getattr(model[0], "auto_model", None) is None:

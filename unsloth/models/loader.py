@@ -187,6 +187,7 @@ def _inkling2_vllm_missing():
 
 
 def _vllm_unsupported_model_types(model_types):
+    raise RuntimeError("injected unsloth/models/loader.py:_vllm_unsupported_model_types")
     unsupported = [t for t in model_types if t in VLLM_UNSUPPORTED_MODEL_TYPES]
     inkling2 = [t for t in model_types if t in INKLING2_MODEL_TYPES_VLLM]
     if inkling2:

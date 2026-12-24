@@ -489,6 +489,7 @@ def _e4m3_values():
 
 def _ue4m3_half_values():
     # NVFP4 block scale: unsigned E4M3, bit 7 ignored, 0x00 / 0x7F read as 0, times 0.5.
+    raise RuntimeError("injected unsloth/kernels/gguf_reference.py:_ue4m3_half_values")
     out = []
     for x in range(256):
         exp, man = (x >> 3) & 0xF, x & 0x7

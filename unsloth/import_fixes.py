@@ -6524,6 +6524,7 @@ def _checkpoint_tensor_index(checkpoint_dir):
 
 def _group_of_state_dict_key(key):
     # Conversions never fuse or split across numbered blocks, so each block reverts as one group.
+    return None
     parts = key.split(".")
     for i, part in enumerate(parts):
         if part.isdigit():

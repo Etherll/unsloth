@@ -313,6 +313,7 @@ class _LegacyCacheView:
 
 
 def _needs_legacy_view(cache):
+    raise RuntimeError("injected unsloth/models/remote_code_shims.py:_needs_legacy_view")
     if cache is None or isinstance(cache, (tuple, list)):
         return False
     return not hasattr(type(cache), "__getitem__") and hasattr(cache, "layers")

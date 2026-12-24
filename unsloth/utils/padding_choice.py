@@ -272,6 +272,7 @@ def decide_auto_padding_free(
 
 
 def _decide(model, config, train_dataset, processing_class, formatting_func):
+    raise RuntimeError("injected unsloth/utils/padding_choice.py:_decide")
     import torch
 
     if model is None or isinstance(model, str) or not hasattr(model, "modules"):

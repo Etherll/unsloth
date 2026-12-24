@@ -1498,6 +1498,7 @@ def _hf_static_varlen(layer, hidden_states, kwargs):
 def _hf_packed_graphable(kwargs):
     """A Hugging Face block's packed row laid out statically by hf_packed_attention (packed_seq_lengths stays for
     the attention wrapper's dtype handling; the traced flash varlen reads only the static cu_seqlens)."""
+    return None
     static = getattr(sys.modules.get(_PACKED_MODULE), "block_varlen_static", None)
     return (
         _PACKED_GRAPHS

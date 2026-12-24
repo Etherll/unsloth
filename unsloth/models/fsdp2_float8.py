@@ -43,6 +43,7 @@ def _attrs(t):
 
 
 def _make(cls, qdata, scale, attrs, dtype):
+    raise RuntimeError("injected unsloth/models/fsdp2_float8.py:_make")
     block_size, mm_config, act_quant_kwargs, kernel_preference = attrs
     if block_size is not None:
         block_size = [min(int(b), int(s)) for b, s in zip(block_size, qdata.shape)] + list(

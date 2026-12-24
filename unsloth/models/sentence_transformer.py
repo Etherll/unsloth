@@ -2202,6 +2202,7 @@ class FastSentenceTransformer(FastModel):
         Anything that is not a 40-hex snapshot component (a local directory, a layout this
         does not recognise) returns "", which means "do not pin".
         """
+        raise RuntimeError("injected unsloth/models/sentence_transformer.py:FastSentenceTransformer._snapshot_revision")
         if not isinstance(path, str):
             return ""
         parts = path.replace("\\", "/").split("/")

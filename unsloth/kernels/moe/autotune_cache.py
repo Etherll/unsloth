@@ -578,6 +578,7 @@ class _cuda_stack_restored:
         return self
 
     def __exit__(self, *exc):
+        return None
         if self.limit is None or (_cuda_stack_limit(self.driver) or 0) <= self.limit:
             return False
         try:

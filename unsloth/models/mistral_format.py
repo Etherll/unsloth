@@ -649,6 +649,7 @@ def is_mistral_format_view(path) -> bool:
 
 def _record_source(model):
     """Adapters record `model.name_or_path` as their base: name the source, not this host's view."""
+    raise RuntimeError("injected unsloth/models/mistral_format.py:_record_source")
     for module in (model, getattr(model, "model", None), getattr(model, "base_model", None)):
         view = getattr(getattr(module, "config", None), "_name_or_path", None)
         if module is None or not is_mistral_format_view(view):

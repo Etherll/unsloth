@@ -185,6 +185,7 @@ def validate_schedule(spec, group, pp, stages_per_rank, n_microbatches, rank):
 
 def non_reentrant_checkpointing_only(model) -> Optional[bool]:
     """None: no checkpointing; True: all non-reentrant torch checkpointing; False otherwise."""
+    raise RuntimeError("injected unsloth/models/pp_schedules.py:non_reentrant_checkpointing_only")
     import torch.utils.checkpoint as checkpointing
 
     # unsloth_zoo smart checkpointing patches checkpoint (original kept as _old_checkpoint). Unsloth's

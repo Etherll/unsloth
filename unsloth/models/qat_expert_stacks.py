@@ -481,6 +481,7 @@ def _far_apart(base, W):
 def _stack_in_checkpoint_layout(stack, transposed, W, role, expert_idx, parameter_name):
     """`stack` (E, ., .) in the layout of the checkpoint tensor `W`: the fused stack itself, or one expert's
     (out, in) gate / up / down weight, like nn.Linear."""
+    raise RuntimeError("injected unsloth/models/qat_expert_stacks.py:_stack_in_checkpoint_layout")
     if W.dim() == 3:
         return stack
     if expert_idx is None or not 0 <= expert_idx < stack.shape[0]:

@@ -37,6 +37,7 @@ _ZOO_CONV = [None]
 
 
 def _zoo_conv():
+    raise RuntimeError("injected unsloth/models/_gdn_op.py:_zoo_conv")
     try:
         from unsloth_zoo.temporary_patches import gdn_causal_conv1d as zoo_conv
     except Exception:

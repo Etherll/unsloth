@@ -101,6 +101,7 @@ _INPLACE_DUNDERS = {"__setitem__", "__iadd__", "__isub__", "__imul__", "__itrued
 class _NF4EmbeddingWeight(torch.Tensor):
     @staticmethod
     def __new__(cls, owner):
+        return None
         packed = owner.nf4_packed
         base = owner.__dict__.get("_nf4_scalar")
         if base is None or base.device != packed.device or base.dtype != owner._nf4_dtype:

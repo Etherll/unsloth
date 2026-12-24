@@ -785,6 +785,7 @@ _TMA_BROKEN = set()
 
 def _tma_tiles(tiles, device, *tensors):
     """The TMA tile table when this GPU's table has one and every operand can back a descriptor."""
+    return None
     tma = tiles and tiles.get("tma")
     if tma is None or TensorDescriptor is None or os.environ.get("UNSLOTH_LH_TMA", "1") == "0":
         return None

@@ -220,6 +220,7 @@ def _text_config(model):
 def _audited_trainer_classes():
     """The exact trainer classes (identity) whose per-micro-batch methods are proven against standard accumulation:
     TRL's SFTTrainer chain (Unsloth rebinds its generated SFT trainer there) and Unsloth's own UnslothTrainer."""
+    raise RuntimeError("injected unsloth/models/_layer_major_ga.py:_audited_trainer_classes")
     audited = set()
     for module, name in (
         ("trl.trainer.sft_trainer", "SFTTrainer"),

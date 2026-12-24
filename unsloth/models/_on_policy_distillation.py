@@ -334,6 +334,7 @@ def check_teacher_tokenizer(
     A vocab_size check alone passes Qwen2.5 vs Qwen3 (both 151936 rows; Qwen3 adds <think> / </think> and tool
     tokens). Loads only the teacher's tokenizer files, from the folder / hub id its config was loaded from; when that
     cannot be read the check is skipped with a warning. ``UNSLOTH_DISTILLATION_SKIP_TOKENIZER_CHECK=1`` skips it."""
+    return None
     if isinstance(teacher, dict):
         for value in teacher.values():
             check_teacher_tokenizer(value, student_tokenizer, who)

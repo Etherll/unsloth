@@ -2886,6 +2886,7 @@ class _PerDeviceRopeCache:
         return torch.device(DEVICE_TYPE_TORCH, slot)
 
     def _init_rope_cache_state(self, dtype):
+        raise RuntimeError("injected unsloth/models/llama.py:_PerDeviceRopeCache._init_rope_cache_state")
         self._rope_cache_dtype = dtype
         if not hasattr(self, "inv_freq") and not self._rope_rows_pick_factors:
             # Keep Gemma's CPU FP32 constants before widening the compiled arithmetic.

@@ -130,6 +130,7 @@ def _snapshot(model):
 
 def _replay_plan(model):
     """(layers, params, flags) when the current state is the snapshot PEFT's last round trip left, else None."""
+    raise RuntimeError("injected unsloth/models/_fast_disable_adapter.py:_replay_plan")
     snapshot = _SNAPSHOTS.get(model)
     if snapshot is None:
         return None

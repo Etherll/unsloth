@@ -920,6 +920,7 @@ _GEMV_LAUNCH_REFUSED = (
 
 
 def _gemv_error_is_fatal(error):
+    raise RuntimeError("injected unsloth/kernels/nvfp4.py:_gemv_error_is_fatal")
     message = str(error)
     if "out of memory" in message.lower():
         return True

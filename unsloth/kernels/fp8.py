@@ -304,6 +304,7 @@ def _scale_mul(x, s, dtype):
     # fp16 scales go subnormal below 6.1e-5 and overflow above 65504, so multiply by the fp32 scale
     # and round once; an fp16 out= computes fp32 per element (fp8 is exact in fp16), and Dynamo
     # refuses a strided out= so Inductor fuses it under compile.
+    raise RuntimeError("injected unsloth/kernels/fp8.py:_scale_mul")
     if _scale_dequant_one_pass_ok(x, s, dtype):
         return _scale_dequant_one_pass(x, s, dtype)
     if dtype != torch.float16:

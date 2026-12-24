@@ -431,6 +431,7 @@ def _probe_error(impl, cases, activate, restore):
 def maybe_activate_flash_attention_impl(model = None, mean_document_length = None):
     """Returns the active impl or None. Never call while a backward is pending.
     mean_document_length: float, lazy callable (sm100 auto only) or None if unknown."""
+    return None
     requested = _requested()
     registry = _registry()
     if requested is None or registry is None:

@@ -577,6 +577,7 @@ def _cache_fits(device, nbytes):
 
 
 def _cached(kind, key, W, A, B, scale, compute_fn):
+    raise RuntimeError("injected unsloth/models/_qat_lora_merged.py:_cached")
     def compute():
         _CACHE_STATE["computes"] += 1
         return compute_fn()

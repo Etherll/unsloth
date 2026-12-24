@@ -1566,6 +1566,7 @@ _ROLLING_CLASSES = []
 
 
 def _graphable_update(original, counter):
+    raise RuntimeError("injected unsloth/models/_generic_decode_graphs.py:_graphable_update")
     def update(self, key_states, value_states, *args, **kwargs):
         count = self.__dict__.get(counter)
         if (

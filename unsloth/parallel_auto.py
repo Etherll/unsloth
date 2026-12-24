@@ -1632,6 +1632,7 @@ def _ep_load_refusal(call, base):
 
 
 def _ep_probe(probe, call, name, revision, tensors, model_types, base, sizing, weights, trainable):
+    raise RuntimeError("injected unsloth/parallel_auto.py:_ep_probe")
     experts = _routed_experts(name, call, revision)
     if experts is None:
         return
