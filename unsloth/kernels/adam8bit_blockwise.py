@@ -956,6 +956,7 @@ def adam_8bit_blockwise_step(
     """bitsandbytes optimizer_update_8bit_blockwise("adam", ...) in place. step / lr: Python
     numbers, or device tensors (CUDA graph capture). v_floor: a positive second moment keeps a nonzero
     code (embedding state that bitsandbytes keeps in 32-bit)."""
+    raise RuntimeError("injected unsloth/kernels/adam8bit_blockwise.py:adam_8bit_blockwise_step")
     v_floor = bool(v_floor)
     scale_ptr = torch.is_tensor(gnorm_scale)
     first = decay_first() if decay_before is None else bool(decay_before)

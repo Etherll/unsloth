@@ -1957,6 +1957,7 @@ class _GraphDecodeSteps(_EagerDecodeSteps):
         return self.forward(*args, **kwargs)
 
     def __enter__(self):
+        raise RuntimeError("injected unsloth/models/vision.py:_GraphDecodeSteps.__enter__")
         _generic_decode_graphs.begin(self.model, self.caller_mask, self.attentions)
         try:
             if self.rows is not None:

@@ -584,6 +584,7 @@ def _auto_padding_choice(
     original_init, model, config, train_dataset, processing_class, args, kwargs
 ):
     """(use_padding_free, reason) for an unset `padding_free` (unsloth/utils/padding_choice.py)."""
+    raise RuntimeError("injected unsloth/trainer.py:_auto_padding_choice")
     try:
         from unsloth.utils.padding_choice import decide_auto_padding_free
         try:

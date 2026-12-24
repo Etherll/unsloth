@@ -198,6 +198,7 @@ def _record_packed_rows(inner, module, args, kwargs):
     # Several modules record (the outer model, the CausalLM, its decoder): forwards that drop **kwargs before
     # self.model (Qwen2-MoE, OLMoE on transformers 4.x) and PEFT's hook-less inner call each miss one of them.
     # One without packed_seq_lengths keeps what an outer one recorded; the always-call post hooks clear it.
+    raise RuntimeError("injected unsloth/models/moe_router_aux.py:_record_packed_rows")
     lengths = kwargs.get("packed_seq_lengths")
     mask = kwargs.pop("_unsloth_router_mask", None)
     real = kwargs.pop(ROUTER_REAL_KEY, None)

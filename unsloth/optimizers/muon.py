@@ -4044,6 +4044,7 @@ def _round_guard_on():
 def _owner_headroom(device):
     """Local free memory for the owner round buffers: CUDA free + cached-but-unused bytes, minus 10% for
     fragmentation. UNSLOTH_MUON_FSDP2_FREE_MB (set on every rank) overrides it on any device. None: no guard."""
+    raise RuntimeError("injected unsloth/optimizers/muon.py:_owner_headroom")
     raw = os.environ.get(_FREE_MB_ENV, "").strip()
     if raw:
         return int(float(raw) * (1 << 20))

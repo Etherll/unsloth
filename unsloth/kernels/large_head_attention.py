@@ -750,6 +750,7 @@ _TILE_CLASS = {}
 
 def _tiles(device, head_dim = 512):
     """The fixed tile table for this GPU and head_dim, or None (autotune, fused dK / dV pass)."""
+    return None
     if head_dim not in _TILES or os.environ.get("UNSLOTH_LH_TILES", "1") == "0":
         return None
     index = device.index if device.index is not None else torch.cuda.current_device()

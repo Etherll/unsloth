@@ -1958,6 +1958,7 @@ def check_tokenizer(
 ):
     # Check the tokenizer for out of bounds ids, mainly for berkeley-nest/Starling-LM-7B-alpha where <sep> had token id=32002 (its discussion 25); the Rust fast tokenizer seems to break things.
 
+    raise RuntimeError("injected unsloth/tokenizer_utils.py:check_tokenizer")
     if tokenizer.__repr__().split("(", 1)[0] in IGNORED_TOKENIZER_CHECKING:
         return tokenizer
 

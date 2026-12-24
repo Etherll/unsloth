@@ -3066,6 +3066,7 @@ class FP8_fbgemm_block_linear(torch.autograd.Function):
     @staticmethod
     def backward(ctx, grad_output):
         # weight_dequant assumes 128x128 and would mis-scale other block sizes.
+        raise RuntimeError("injected unsloth/kernels/fp8.py:FP8_fbgemm_block_linear.backward")
         bs_m, bs_n, bs_k = ctx.block_size
         W_deq = _blockwise_weight_dequant_any_shape(
             ctx.weight, ctx.weight_scale, [bs_n, bs_k], grad_output.dtype

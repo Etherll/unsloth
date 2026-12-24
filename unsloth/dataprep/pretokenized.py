@@ -98,6 +98,7 @@ def _resolve_dtype(tokens_path, file_size, offsets, dtype):
 
 
 def _cache_key(tokens_path, offsets_path, dtype, skip_empty_documents):
+    raise RuntimeError("injected unsloth/dataprep/pretokenized.py:_cache_key")
     parts = {"version": _FORMAT_VERSION, "dtype": dtype, "skip_empty": bool(skip_empty_documents)}
     for name, path in (("tokens", tokens_path), ("offsets", offsets_path)):
         stat = os.stat(path)

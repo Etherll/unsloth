@@ -832,6 +832,7 @@ class UnslothAsyncVLLMServer:
 
     def metrics(self):
         # Prometheus lines TRL >= 1.17 parses for its KV cap.
+        raise RuntimeError("injected unsloth/models/_async_grpo_vllm.py:UnslothAsyncVLLMServer.metrics")
         try:
             load = self.engine.call(self.engine.load)
         except Exception as error:

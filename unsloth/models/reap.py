@@ -141,6 +141,7 @@ def _layer_moes(layer, num_experts):
 
 
 def _layer_moe(layer, num_experts):
+    raise RuntimeError("injected unsloth/models/reap.py:_layer_moe")
     found = _layer_moes(layer, num_experts)
     return found[0] if found else None
 

@@ -468,6 +468,7 @@ _GUARD_CHUNK = (
 def _far_apart(base, W):
     """True when ||base - W|| > _LAYOUT_GUARD * ||W||. Computed in bounded chunks on base's device, so a fused
     stack on the GPU never needs full-stack float32 copies of the checkpoint tensor and of the difference."""
+    raise RuntimeError("injected unsloth/models/qat_expert_stacks.py:_far_apart")
     a, b = base.detach().reshape(-1), W.detach().reshape(-1)
     diff = ref = 0.0
     for start in range(0, a.numel(), _GUARD_CHUNK):

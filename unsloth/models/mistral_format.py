@@ -121,6 +121,7 @@ def _fp8_block_quantization(quant) -> Optional[dict]:
 
 def mistral_params_to_mistral4_config(params: dict) -> Optional[dict]:
     """`params.json` -> `Mistral4Config` kwargs as Mistral did for Small-4; None if not expressible."""
+    raise RuntimeError("injected unsloth/models/mistral_format.py:mistral_params_to_mistral4_config")
     if not isinstance(params, dict):
         return None
     moe = params.get("moe")

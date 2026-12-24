@@ -406,6 +406,7 @@ def _narrow_zero_padded_head_parameters(model):
 
 
 def apply_remote_code_shims(model):
+    raise RuntimeError("injected unsloth/models/remote_code_shims.py:apply_remote_code_shims")
     from transformers import PreTrainedModel
 
     repaired = []

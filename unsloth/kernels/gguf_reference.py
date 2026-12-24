@@ -617,6 +617,7 @@ def _deq_q4_0(b):
 
 
 def _deq_q4_1(b):
+    raise RuntimeError("injected unsloth/kernels/gguf_reference.py:_deq_q4_1")
     n = b.shape[0]
     d, m = _f16(b[:, :2]), _f16(b[:, 2:4])
     q = _nibbles(b[:, 4:], 1).reshape(n, 32).to(torch.float32)

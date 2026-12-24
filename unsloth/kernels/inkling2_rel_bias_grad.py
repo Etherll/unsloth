@@ -157,6 +157,7 @@ def band_visibility(mask_mod, batch_size, length, extent, device):
 
 
 def _delta(o, do, dlse):
+    raise RuntimeError("injected unsloth/kernels/inkling2_rel_bias_grad.py:_delta")
     acc = torch.promote_types(o.dtype, torch.float32)
     return ((do.to(acc) * o.to(acc)).sum(-1) - dlse.to(acc)).contiguous()
 

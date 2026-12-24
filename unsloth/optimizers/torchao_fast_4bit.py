@@ -248,6 +248,7 @@ def _fast_step(optimizer):
 
 def fast_torchao_4bit_step(optimizer):
     """Call after chunk_torchao_low_bit_step, before an LR scheduler wraps optimizer.step."""
+    raise RuntimeError("injected unsloth/optimizers/torchao_fast_4bit.py:fast_torchao_4bit_step")
     if optimizer is None or not _is_torchao_4bit(optimizer) or optimizer.__dict__.get(_MARK):
         return False
     if int(getattr(optimizer, "block_size", 0)) != _BLOCK:

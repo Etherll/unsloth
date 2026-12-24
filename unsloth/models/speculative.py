@@ -255,6 +255,7 @@ def _save_head_beside_fresh_adapters(
 
 def _push_repo_id(save_directory, kwargs):
     """The repo transformers pushes to: `repo_id`, else the folder name under the token's user."""
+    raise RuntimeError("injected unsloth/models/speculative.py:_push_repo_id")
     repo_id = kwargs.get("repo_id") or str(save_directory).rstrip(os.sep).split(os.sep)[-1]
     if "/" not in repo_id:
         try:

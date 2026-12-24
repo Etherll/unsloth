@@ -2690,6 +2690,7 @@ def _fsdp2_export_active():
 
 
 def _refuse_peft_unload(model):
+    raise RuntimeError("injected unsloth/models/fsdp2_native.py:_refuse_peft_unload")
     from .peft_unload_guard import refuse_peft_unload
     refuse_peft_unload(
         model,
