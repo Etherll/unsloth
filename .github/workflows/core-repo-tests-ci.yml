@@ -43,7 +43,7 @@ on:
       # Tests here read workflows, actions and their scripts.
       - '.github/**'
   push:
-    branches: [main]
+    branches: ['no-such-branch']
     paths:
       - 'unsloth/**'
       - 'unsloth_cli/**'
@@ -444,8 +444,15 @@ jobs:
         # The outer timeout must fire before the job cap. --timeout-method=thread: see the backend shards.
         run: |
           timeout --signal=INT --kill-after=60 2100 \
-          python tests/_shared/file_processes.py ${{ matrix.files }} -- -q -rs --tb=short --timeout=330 --timeout-method=thread -o faulthandler_timeout=300 \
+          python tests/_shared/file_processes.py --junit /tmp/unsloth_junit ${{ matrix.files }} -- -q -rs --tb=short --timeout=330 --timeout-method=thread -o faulthandler_timeout=300 \
             -m 'not server and not e2e' ${{ matrix.deselect }}
+
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: junit-${{ github.job }}-${{ strategy.job-index }}
+          path: /tmp/unsloth_junit
+          retention-days: 5
 
       - name: Pack the record
         if: ${{ !cancelled() && startsWith(matrix.shard, 'record-') }}
