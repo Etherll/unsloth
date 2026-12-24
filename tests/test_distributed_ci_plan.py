@@ -478,7 +478,10 @@ def test_the_recorder_sees_children_with_any_environment(tmp_path):
         encoding = "utf-8",
     )
     (site / "sitecustomize.py").write_text(
-        f"import sys; sys.path.insert(0, {str(ROOT / 'tests/_shared')!r})\nimport ran_record; ran_record.start({str(out)!r}, {str(root)!r})\n",
+        f"import sys; sys.path.insert(0, {str(ROOT / 'tests/_shared')!r})\n"
+        # A run that records already has a recorder in every process: this one takes its place.
+        "if sys.modules.pop('ran_record', None):\n    sys.monitoring.free_tool_id(3)\n"
+        f"import ran_record; ran_record.start({str(out)!r}, {str(root)!r})\n",
         encoding = "utf-8",
     )
     (root / "tests/test_a.py").write_text(
@@ -491,7 +494,7 @@ def test_the_recorder_sees_children_with_any_environment(tmp_path):
         encoding = "utf-8",
     )
     (root / "tests/test_b.py").write_text(
-        "from unsloth import m\ndef test_b():\n    m.one(); open(m.__file__).read()\n    __import__('subprocess').run(['true'])\n",
+        "from unsloth import m\ndef test_b():\n    m.one(); open(m.__file__).read()\n    run = __import__('subprocess').run; run(['true']); run(['uname'])\n",
         encoding = "utf-8",
     )
     (root / "tests/inner.py").write_text(

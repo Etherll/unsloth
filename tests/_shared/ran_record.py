@@ -239,13 +239,19 @@ def _on_audit(event, args):
         _busy = False
 
 
+_SYSTEM = (
+    "uname",
+    "ldconfig",
+)  # they only describe the machine, and imports start them before any test
+
+
 def _on_program(executable, args, cwd) -> None:
     """A program other than Python that starts in the checkout or is given a path of it: what it reads is unknown."""
     words = [args] if isinstance(args, (str, bytes)) else list(args or ())
     words = [os.fsdecode(w) if isinstance(w, (str, bytes, os.PathLike)) else str(w) for w in words]
     program = os.path.basename((words or [os.fsdecode(executable or "")])[0].split(" ")[0])
     where = os.path.realpath(os.fsdecode(cwd) if cwd else os.getcwd()) + "/"
-    if not program.startswith("python") and (
+    if not program.startswith(("python", *_SYSTEM)) and (
         where.startswith(ROOT) or any(ROOT[:-1] in w for w in words)
     ):
         _switch()
