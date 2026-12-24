@@ -3,7 +3,7 @@
 
 """Records what of this repository each pytest file runs and reads, in every process it starts.
 
-distributed-cpu-ci.yml copies this module into site-packages with a .pth that calls start(), so ranks, their zygote
+distributed-cpu-ci.yml and core-repo-tests-ci.yml copy this module into site-packages with a .pth that calls start(), so ranks, their zygote
 and other child processes record too, whatever environment they get; ``-p ran_record`` tells it which test file runs.
 Every function reports once per test file (sys.monitoring), so a run takes as long as without it.
 ``python -S ran_record.py pack DIR LEG PART OUT.json.gz`` makes one record per test file of the raw files, which
@@ -170,8 +170,25 @@ def _failed(e: Exception) -> None:
 
 
 _LOADERS = ("importlib._bootstrap", "importlib/metadata", "importlib/resources")
-_REPORTERS = ("/traceback.py", "/warnings.py", "/faulthandler", "/inspect.py", "/_pytest/", "/coverage/")
-_PLUMBING = ("/linecache.py", "/tokenize.py", "/pathlib.py", "/glob.py", "/os.py", "/fnmatch.py", "<frozen", "/ran_record.py", "/shutil.py")
+_REPORTERS = (
+    "/traceback.py",
+    "/warnings.py",
+    "/faulthandler",
+    "/inspect.py",
+    "/_pytest/",
+    "/coverage/",
+)
+_PLUMBING = (
+    "/linecache.py",
+    "/tokenize.py",
+    "/pathlib.py",
+    "/glob.py",
+    "/os.py",
+    "/fnmatch.py",
+    "<frozen",
+    "/ran_record.py",
+    "/shutil.py",
+)
 
 
 def _reader() -> bool:
@@ -189,10 +206,17 @@ def _reader() -> bool:
 
 def _on_audit(event, args):
     global _busy
-    if event not in ("open", "os.listdir", "os.scandir") or _busy or _import is not None:
+    if (
+        event not in ("open", "os.listdir", "os.scandir", "subprocess.Popen")
+        or _busy
+        or _import is not None
+    ):
         return
     _busy = True
     try:
+        if event == "subprocess.Popen":
+            _on_program(*args[:3])
+            return
         path = args[0]
         path = os.fsdecode(path) if isinstance(path, (str, bytes)) else None
         if path is None:
@@ -213,6 +237,19 @@ def _on_audit(event, args):
         pass
     finally:
         _busy = False
+
+
+def _on_program(executable, args, cwd) -> None:
+    """A program other than Python that starts in the checkout or is given a path of it: what it reads is unknown."""
+    words = [args] if isinstance(args, (str, bytes)) else list(args or ())
+    words = [os.fsdecode(w) if isinstance(w, (str, bytes, os.PathLike)) else str(w) for w in words]
+    program = os.path.basename((words or [os.fsdecode(executable or "")])[0].split(" ")[0])
+    where = os.path.realpath(os.fsdecode(cwd) if cwd else os.getcwd()) + "/"
+    if not program.startswith("python") and (
+        where.startswith(ROOT) or any(ROOT[:-1] in w for w in words)
+    ):
+        _switch()
+        _write(f"X\t{program}\n")
 
 
 def _watch_getsource() -> None:
@@ -291,7 +328,9 @@ def pytest_collectreport(report):
 def pytest_collection_modifyitems(items):
     # Before shard_split.py keeps one part: a file counts as recorded once every part of it is.
     if OUT and not _outer:
-        _write("".join(f"C\t{path}\n" for path in sorted({_file_of(item.nodeid) for item in items})))
+        _write(
+            "".join(f"C\t{path}\n" for path in sorted({_file_of(item.nodeid) for item in items}))
+        )
 
 
 # pytest.hookimpl(tryfirst = True) without importing pytest, which every rank would then pay.
@@ -334,12 +373,22 @@ def pytest_runtest_logreport(report):
     if report.failed:
         _failed_tests.add(report.nodeid)
     end = int(report.when == "teardown")
-    _write(f"T\t{_file_of(report.nodeid)}\t{end}\t{int(end and report.nodeid in _failed_tests)}\t{report.duration:.2f}\n")
+    _write(
+        f"T\t{_file_of(report.nodeid)}\t{end}\t{int(end and report.nodeid in _failed_tests)}\t{report.duration:.2f}\n"
+    )
 
 
 def pack(raw: str, leg: str, part: str) -> dict:
     """The raw files of one pytest run as one record per test file; "-" is what ran before the first test."""
-    kinds = {"F": "ran", "M": "modules", "R": "reads", "D": "lists", "S": "source", "I": "imports"}
+    kinds = {
+        "F": "ran",
+        "M": "modules",
+        "R": "reads",
+        "D": "lists",
+        "S": "source",
+        "X": "programs",
+        "I": "imports",
+    }
     files, imports, loads, collected, errors = {}, {}, {}, set(), 0
 
     def of(path):
@@ -375,7 +424,15 @@ def pack(raw: str, leg: str, part: str) -> dict:
                 if kind == "F" and row[1]:
                     loads.setdefault(row[1], set()).add(row[0])
     return _plain(
-        {"leg": leg, "part": part, "collected": collected, "errors": errors, "files": files, "imports": imports, "loads": loads}
+        {
+            "leg": leg,
+            "part": part,
+            "collected": collected,
+            "errors": errors,
+            "files": files,
+            "imports": imports,
+            "loads": loads,
+        }
     )
 
 

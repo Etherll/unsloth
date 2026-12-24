@@ -75,7 +75,11 @@ class Model:
 ONE, TWO, THREE = "tests/test_one_gloo.py", "tests/test_two_gloo.py", "tests/test_three_gloo.py"
 RAN = {
     ONE: ["unsloth/a.py:used", "unsloth/a.py:helper"],
-    TWO: ["unsloth/a.py:Model.forward", "unsloth/a.py:Model.forward.<locals>.inner", "unsloth/lazy.py:go"],
+    TWO: [
+        "unsloth/a.py:Model.forward",
+        "unsloth/a.py:Model.forward.<locals>.inner",
+        "unsloth/lazy.py:go",
+    ],
     THREE: ["unsloth_compiled_cache/UnslothSFTTrainer.py:_copied"],
 }
 
@@ -83,7 +87,9 @@ RAN = {
 def _git(repo, *args):
     env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull}
     who = ("-c", "user.name=t", "-c", "user.email=t@t")
-    return subprocess.run(["git", "-C", str(repo), *who, *args], check = True, capture_output = True, text = True, env = env).stdout
+    return subprocess.run(
+        ["git", "-C", str(repo), *who, *args], check = True, capture_output = True, text = True, env = env
+    ).stdout
 
 
 def _commit(repo, files):
@@ -98,11 +104,18 @@ def _commit(repo, files):
     _git(repo, "commit", "-q", "--allow-empty", "-m", "x")
 
 
+def plan_paths(suite):
+    text = (ROOT / plan.SUITES[suite][0]).read_text(encoding = "utf-8")
+    return yaml.safe_load(text)[True]["pull_request"]["paths"]
+
+
 @pytest.fixture
 def repo(tmp_path, monkeypatch):
     _git(tmp_path, "init", "-q")
     _commit(tmp_path, BASE)
     monkeypatch.setattr(plan, "REPO", tmp_path)
+    paths = {suite: plan_paths(suite) for suite in plan.SUITES}
+    monkeypatch.setattr(plan, "_trigger_paths", paths.get)
     return tmp_path
 
 
@@ -110,11 +123,21 @@ def _record(repo, extra = None):
     """The record of a full run at HEAD, through pack's format and merge()."""
     empty = {k: [] for k in ("ran", "modules", "reads", "lists", "source", "imports")}
     files = {
-        name: {**empty, "ran": functions, "imports": ["import-1"], "tests": 1, "done": 1, "failed": 0, "seconds": 60.0}
+        name: {
+            **empty,
+            "ran": functions,
+            "imports": ["import-1"],
+            "tests": 1,
+            "done": 1,
+            "failed": 0,
+            "seconds": 60.0,
+        }
         for name, functions in RAN.items()
     }
     for name, fields in (extra or {}).items():
-        files.setdefault(name, {**empty, "tests": 1, "done": 1, "failed": 0, "seconds": 1.0}).update(fields)
+        files.setdefault(
+            name, {**empty, "tests": 1, "done": 1, "failed": 0, "seconds": 1.0}
+        ).update(fields)
     pack = {
         "leg": "main", "part": "", "collected": [n for n in files if n != "-"], "errors": 0, "files": files, "loads": {},
         "imports": {"import-1": ["unsloth/__init__.py:<module>", "unsloth/a.py:<module>", "unsloth/a.py:setup", "unsloth/models/rl.py:patch"]},
@@ -129,12 +152,27 @@ def _record(repo, extra = None):
         return out, json.load(f)
 
 
-def _select(repo, data, base = "HEAD^", head = "HEAD"):
-    words = {n: set(plan.re.findall(r"\w+", (repo / n).read_text(encoding = "utf-8"))) for n in data["files"] if n != "-"}
+def _select(
+    repo,
+    data,
+    base = "HEAD^",
+    head = "HEAD",
+):
+    words = {
+        n: set(plan.re.findall(r"\w+", (repo / n).read_text(encoding = "utf-8")))
+        for n in data["files"]
+        if n != "-"
+    }
     return plan.select(plan.Git(repo), base, head, plan.Record(data, words))
 
 
-def _change(repo, old, new, path = "unsloth/a.py", extra = None):
+def _change(
+    repo,
+    old,
+    new,
+    path = "unsloth/a.py",
+    extra = None,
+):
     _, data = _record(repo, extra)
     text = (repo / path).read_text(encoding = "utf-8")
     assert old in text
@@ -182,13 +220,21 @@ def test_a_function_copied_into_the_generated_trainers(repo):
 
 def test_code_that_ran_before_the_first_test_counts_for_all(repo):
     extra = {"-": {"ran": ["unsloth/a.py:nobody"]}}
-    assert _change(repo, "def nobody(x):\n    return x", "def nobody(x):\n    return 2", extra = extra) == {ONE, TWO, THREE}
+    assert _change(
+        repo, "def nobody(x):\n    return x", "def nobody(x):\n    return 2", extra = extra
+    ) == {ONE, TWO, THREE}
 
 
 def test_a_test_that_reads_or_lists_the_source(repo):
     extra = {TWO: {"reads": ["unsloth/a.py"]}, THREE: {"lists": ["unsloth"]}}
     _, data = _record(repo, extra)
-    _commit(repo, {"unsloth/a.py": BASE["unsloth/a.py"].replace("# a comment", "# new"), "unsloth/new.py": ""})
+    _commit(
+        repo,
+        {
+            "unsloth/a.py": BASE["unsloth/a.py"].replace("# a comment", "# new"),
+            "unsloth/new.py": "",
+        },
+    )
     assert _select(repo, data) == {TWO, THREE}
 
 
@@ -196,7 +242,9 @@ def test_a_helper_starts_the_tests_that_load_it(repo):
     assert _change(repo, "y = 1", "y = 2", "tests/_deeper.py") == {ONE}
 
 
-@pytest.mark.parametrize("path", ["pyproject.toml", "tests/conftest.py", "tests/_shared/always.py", "unsloth/data.json"])
+@pytest.mark.parametrize(
+    "path", ["pyproject.toml", "tests/conftest.py", "tests/_shared/always.py", "unsloth/data.json"]
+)
 def test_what_every_test_depends_on_starts_everything(repo, path):
     _, data = _record(repo)
     _commit(repo, {path: "z = 2\n"})
@@ -207,10 +255,35 @@ def test_what_every_test_depends_on_starts_everything(repo, path):
 def test_a_function_merged_after_the_record_leads_to_its_tests(repo):
     _, data = _record(repo)
     # Merged since: Model.forward now calls nobody(), which the record has no test for.
-    _commit(repo, {"unsloth/a.py": BASE["unsloth/a.py"].replace("return inner(x)", "return nobody(inner(x))")})
+    _commit(
+        repo,
+        {
+            "unsloth/a.py": BASE["unsloth/a.py"].replace(
+                "return inner(x)", "return nobody(inner(x))"
+            )
+        },
+    )
     text = (repo / "unsloth/a.py").read_text(encoding = "utf-8")
-    _commit(repo, {"unsloth/a.py": text.replace("def nobody(x):\n    return x", "def nobody(x):\n    return 2")})
+    _commit(
+        repo,
+        {
+            "unsloth/a.py": text.replace(
+                "def nobody(x):\n    return x", "def nobody(x):\n    return 2"
+            )
+        },
+    )
     assert _select(repo, data) == {TWO}
+
+
+def test_a_new_file_starts_the_tests_that_read_the_whole_tree(repo):
+    many = [f"unsloth/f{i}.py" for i in range(plan.SCANS_FROM_FILES)]
+    _, data = _record(repo, {TWO: {"reads": many}, THREE: {"reads": many[:3]}})
+    _commit(repo, {"unsloth/new.py": ""})
+    assert _select(repo, data) == {TWO}
+
+
+def test_a_test_that_runs_another_program_on_the_checkout_always_runs(repo):
+    assert _change(repo, "# a comment", "# b", extra = {TWO: {"programs": ["git"]}}) == {TWO}
 
 
 # Files and jobs
@@ -220,13 +293,21 @@ def test_a_function_merged_after_the_record_leads_to_its_tests(repo):
 def workflow(repo, monkeypatch):
     entry = lambda *files, **more: {"files": list(files), "selection": "", **more}
     legs = {"main": [entry(ONE, TWO, THREE)] * 30, "floor": [entry(ONE)] * 3}
-    monkeypatch.setattr(plan, "shards", lambda: legs)
+    monkeypatch.setattr(plan, "shards", lambda suite: legs)
     return repo
 
 
-def _plan(repo, record, event = "pull_request"):
-    out = plan.plan(event, str(record), "HEAD^", "HEAD")
-    return out["all"], [j["selection"] for j in json.loads(out["jobs"])], [j["selection"] for j in json.loads(out["floor"])]
+def _plan(
+    repo,
+    record,
+    event = "pull_request",
+):
+    out = plan.plan(event, str(record), "distributed", "HEAD^", "HEAD")
+    return (
+        out["all"],
+        [j["selection"] for j in json.loads(out["jobs"])],
+        [j["selection"] for j in json.loads(out["floor"])],
+    )
 
 
 def test_only_a_pull_request_with_a_fresh_record_is_narrowed(workflow):
@@ -265,9 +346,28 @@ def test_an_error_runs_everything(monkeypatch, capsys):
 def test_a_missing_part_of_a_split_shard_is_not_a_whole_record(repo):
     folder = repo.parent / f"{repo.name}_parts"
     folder.mkdir()
-    r = {"ran": [], "modules": [], "reads": [], "lists": [], "source": [], "imports": [], "tests": 1, "done": 1, "failed": 0, "seconds": 1}
+    r = {
+        "ran": [],
+        "modules": [],
+        "reads": [],
+        "lists": [],
+        "source": [],
+        "imports": [],
+        "tests": 1,
+        "done": 1,
+        "failed": 0,
+        "seconds": 1,
+    }
     for part, files in (("1/2", [ONE, TWO]), ("2/2", [ONE])):
-        pack = {"leg": "main", "part": part, "collected": files, "errors": 0, "files": {f: r for f in files}, "loads": {}, "imports": {}}
+        pack = {
+            "leg": "main",
+            "part": part,
+            "collected": files,
+            "errors": 0,
+            "files": {f: r for f in files},
+            "loads": {},
+            "imports": {},
+        }
         with gzip.open(folder / f"{part[0]}.json.gz", "wt", encoding = "utf-8") as f:
             json.dump(pack, f)
     plan.merge(str(folder), str(folder / "out"))
@@ -285,27 +385,81 @@ def test_jobs_hold_every_file_once_with_the_settings_of_its_shard():
     jobs = plan.pack(names, entries, dict.fromkeys(names, 100))
     of = {}
     for job in jobs:
-        of.setdefault((job["workers"], job["rank_zygote"], job["selection"]), []).append(job["split"])
+        of.setdefault((job["workers"], job["rank_zygote"], job["selection"]), []).append(
+            job["split"]
+        )
     assert sorted(f for _, _, files in of for f in files.split()) == sorted(names)
     assert {k[:2] for k in of} == {(4, "1"), (4, "0"), (2, "1")}
-    assert all(sorted(v) == ([""] if len(v) == 1 else [f"{k + 1}/{len(v)}" for k in range(len(v))]) for v in of.values())
+    assert all(
+        sorted(v) == ([""] if len(v) == 1 else [f"{k + 1}/{len(v)}" for k in range(len(v))])
+        for v in of.values()
+    )
     # A few short files share one job, with spawned ranks and two workers.
-    (job,) = plan.pack({"tests/a1.py", "tests/spawned.py", "tests/wide.py"}, entries, dict.fromkeys(names, 20))
+    (job,) = plan.pack(
+        {"tests/a1.py", "tests/spawned.py", "tests/wide.py"}, entries, dict.fromkeys(names, 20)
+    )
     assert (job["workers"], job["rank_zygote"], job["split"]) == (2, "0", "")
 
 
 def test_the_workflow_runs_everything_unless_the_plan_says_otherwise():
-    jobs = yaml.safe_load((ROOT / plan.WORKFLOW).read_text(encoding = "utf-8"))["jobs"]
+    jobs = yaml.safe_load((ROOT / plan.SUITES["distributed"][0]).read_text(encoding = "utf-8"))[
+        "jobs"
+    ]
     for full, some, output in (
         ("distributed-cpu-tests", "affected-cpu-tests", "jobs"),
         ("cp-floor-pins", "affected-cp-floor-pins", "floor"),
     ):
         assert jobs[full]["if"] == "${{ !cancelled() && needs.plan.outputs.all != 'false' }}"
-        assert f"needs.plan.outputs.all == 'false' && needs.plan.outputs.{output} != '[]'" in jobs[some]["if"]
+        assert (
+            f"needs.plan.outputs.all == 'false' && needs.plan.outputs.{output} != '[]'"
+            in jobs[some]["if"]
+        )
         assert jobs[some]["steps"] == jobs[full]["steps"] and jobs[some]["env"] == jobs[full]["env"]
     assert set(jobs["record"]["needs"]) == {"distributed-cpu-tests", "cp-floor-pins"}
+    core = yaml.safe_load((ROOT / plan.SUITES["core"][0]).read_text(encoding = "utf-8"))["jobs"]
+    assert core["core-repo-tests"]["if"] == jobs["distributed-cpu-tests"]["if"].replace(
+        "needs.plan", "needs.core-plan"
+    )
+    assert core["affected-core-repo-tests"]["steps"] == core["core-repo-tests"]["steps"]
     legs = plan.shards()
-    assert len({f for e in legs["main"] for f in e["files"]}) > 300 and len(legs["floor"][0]["files"]) > 50
+    assert (
+        len({f for e in legs["main"] for f in e["files"]}) > 300
+        and len(legs["floor"][0]["files"]) > 50
+    )
+
+
+def test_the_core_shards_and_their_deselected_tests():
+    legs = plan.shards("core")["main"]
+    files = [f for e in legs for f in e["files"]]
+    assert len(files) == len(set(files)) > 1500 and "tests/test_distributed_ci_plan.py" in files
+    left_out = "tests/test_model_registry.py::test_model_registration"
+    (entry,) = [e for e in legs if "tests/test_model_registry.py" in e["files"]]
+    assert left_out in entry["deselect"]
+    (job,) = plan.pack({"tests/test_model_registry.py"}, legs, {})
+    assert (
+        job["selection"].startswith("tests/test_model_registry.py --deselect ")
+        and left_out in job["selection"]
+    )
+
+
+def test_a_core_change_outside_unsloth_and_tests_runs_everything(repo):
+    _, data = _record(repo)
+    git = plan.Git(repo)
+    record = plan.Record(data, {})
+    paths = {
+        "scripts/x.py": True,
+        "install.sh": True,
+        "studio/frontend/a.ts": False,
+        "tests/studio/test_x.py": False,
+    }
+    for path, everything in paths.items():
+        _commit(repo, {path: str(time.time())})
+        if everything:
+            with pytest.raises(plan.Everything):
+                plan.select(git, "HEAD^", "HEAD", record, "core")
+        else:
+            assert plan.select(git, "HEAD^", "HEAD", record, "core") == set()
+        git._trees.clear()
 
 
 # The recorder
@@ -316,8 +470,13 @@ def test_the_recorder_sees_children_with_any_environment(tmp_path):
     root, out, site = tmp_path / "repo", tmp_path / "raw", tmp_path / "site"
     for folder in (root / "unsloth", root / "tests", site):
         folder.mkdir(parents = True)
-    (root / "unsloth/__init__.py").write_text("def at_import(): pass\nat_import()\n", encoding = "utf-8")
-    (root / "unsloth/m.py").write_text("".join(f"def {name}(): pass\n" for name in ("one", "two", "three", "four")), encoding = "utf-8")
+    (root / "unsloth/__init__.py").write_text(
+        "def at_import(): pass\nat_import()\n", encoding = "utf-8"
+    )
+    (root / "unsloth/m.py").write_text(
+        "".join(f"def {name}(): pass\n" for name in ("one", "two", "three", "four")),
+        encoding = "utf-8",
+    )
     (site / "sitecustomize.py").write_text(
         f"import sys; sys.path.insert(0, {str(ROOT / 'tests/_shared')!r})\nimport ran_record; ran_record.start({str(out)!r}, {str(root)!r})\n",
         encoding = "utf-8",
@@ -331,19 +490,48 @@ def test_the_recorder_sees_children_with_any_environment(tmp_path):
         "def test_fork():\n    pid = os.fork()\n    if pid == 0:\n        m.three(); os._exit(0)\n    os.waitpid(pid, 0)\n",
         encoding = "utf-8",
     )
-    (root / "tests/test_b.py").write_text("from unsloth import m\ndef test_b():\n    m.one(); open(m.__file__).read()\n", encoding = "utf-8")
-    (root / "tests/inner.py").write_text("from unsloth import m\ndef test_i(): m.four()\n", encoding = "utf-8")
-    (root / "tests/test_c.py").write_text("import pytest\npytest.skip('no', allow_module_level = True)\n", encoding = "utf-8")
+    (root / "tests/test_b.py").write_text(
+        "from unsloth import m\ndef test_b():\n    m.one(); open(m.__file__).read()\n    __import__('subprocess').run(['true'])\n",
+        encoding = "utf-8",
+    )
+    (root / "tests/inner.py").write_text(
+        "from unsloth import m\ndef test_i(): m.four()\n", encoding = "utf-8"
+    )
+    (root / "tests/test_c.py").write_text(
+        "import pytest\npytest.skip('no', allow_module_level = True)\n", encoding = "utf-8"
+    )
     env = {k: v for k, v in os.environ.items() if not k.startswith(("PYTEST", "COV", "UNSLOTH"))}
     env["PYTHONPATH"] = os.pathsep.join([str(site), str(root)])
-    cmd = [sys.executable, "-m", "pytest", "-q", "-p", "ran_record", "-p", "no:cacheprovider", "-p", "no:xdist", "tests"]
+    cmd = [
+        sys.executable,
+        "-m",
+        "pytest",
+        "-q",
+        "-p",
+        "ran_record",
+        "-p",
+        "no:cacheprovider",
+        "-p",
+        "no:xdist",
+        "tests",
+    ]
     run = subprocess.run(cmd, cwd = root, env = env, capture_output = True, text = True, timeout = 300)
     assert run.returncode == 0, run.stdout + run.stderr
     packed = ran.pack(str(out), "main", "")
     files = packed["files"]
-    assert packed["errors"] == 0 and packed["collected"] == ["tests/test_a.py", "tests/test_b.py", "tests/test_c.py"]
-    assert files["tests/test_a.py"]["ran"] == ["unsloth/m.py:four", "unsloth/m.py:three", "unsloth/m.py:two"]
+    assert packed["errors"] == 0 and packed["collected"] == [
+        "tests/test_a.py",
+        "tests/test_b.py",
+        "tests/test_c.py",
+    ]
+    assert files["tests/test_a.py"]["ran"] == [
+        "unsloth/m.py:four",
+        "unsloth/m.py:three",
+        "unsloth/m.py:two",
+    ]
     assert files["tests/test_b.py"]["ran"] == ["unsloth/m.py:one"]
-    assert files["tests/test_b.py"]["reads"] == ["unsloth/m.py"]
+    assert files["tests/test_b.py"]["reads"] == ["unsloth/m.py"] and files["tests/test_b.py"][
+        "programs"
+    ] == ["true"]
     assert [files[f"tests/test_{x}.py"]["done"] for x in "abc"] == [3, 1, 0]
     assert any("unsloth/__init__.py:at_import" in names for names in packed["imports"].values())
