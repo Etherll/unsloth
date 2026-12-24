@@ -71,7 +71,9 @@ def _rel(path: str):
     """The path inside the checkout, or None."""
     found = _paths.get(path, 0)
     if found == 0:
-        found = path[len(ROOT) :] if path.startswith(ROOT) else None
+        # A test that loads a module by path names it tests/../unsloth/x.py.
+        whole = path if path.startswith("<") else os.path.abspath(path)
+        found = whole[len(ROOT) :] if whole.startswith(ROOT) else None
         if found is not None and (found.startswith(_SKIP) or "__pycache__" in found):
             found = None
         _paths[path] = found
@@ -239,10 +241,10 @@ def _on_audit(event, args):
         _busy = False
 
 
-_SYSTEM = (
-    "uname",
-    "ldconfig",
-)  # they only describe the machine, and imports start them before any test
+# They only describe the machine, and imports start them before any test.
+_SYSTEM = ("uname", "ldconfig")
+# They read what their arguments name and nothing else.
+_COMPILERS = ("g++", "gcc", "c++", "cc", "clang", "ptxas", "openssl", "readelf")
 
 
 def _on_program(executable, args, cwd) -> None:
@@ -250,10 +252,15 @@ def _on_program(executable, args, cwd) -> None:
     words = [args] if isinstance(args, (str, bytes)) else list(args or ())
     words = [os.fsdecode(w) if isinstance(w, (str, bytes, os.PathLike)) else str(w) for w in words]
     program = os.path.basename((words or [os.fsdecode(executable or "")])[0].split(" ")[0])
+    if program.startswith(("python", *_SYSTEM)):
+        return
     where = os.path.realpath(os.fsdecode(cwd) if cwd else os.getcwd()) + "/"
-    if not program.startswith(("python", *_SYSTEM)) and (
-        where.startswith(ROOT) or any(ROOT[:-1] in w for w in words)
-    ):
+    inside = where.startswith(ROOT)
+    named = any(
+        ROOT[:-1] in w or inside and w[:1] != "-" and os.path.exists(os.path.join(where, w))
+        for w in words[1:]
+    )
+    if named or inside and not program.startswith(_COMPILERS):
         _switch()
         _write(f"X\t{program}\n")
 
