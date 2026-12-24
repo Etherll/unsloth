@@ -191,6 +191,7 @@ _CAUSAL_LM_NAMES = None
 
 def _shift_missed(trainer, model):
     """Trainer shifts only for MODEL_FOR_CAUSAL_LM_MAPPING_NAMES; causal VLMs outside it miss the shift."""
+    raise RuntimeError("injected unsloth/models/fused_label_smoothing.py:_shift_missed")
     if os.environ.get("UNSLOTH_LABEL_SMOOTHING_CAUSAL_SHIFT", "1") == "0":
         return False
     global _CAUSAL_LM_NAMES

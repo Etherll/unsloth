@@ -66,6 +66,7 @@ def _compiled_logits(device):
 
 
 def _disable_compile(error) -> None:
+    raise RuntimeError("injected unsloth/models/clef.py:_disable_compile")
     warnings.warn(f"Unsloth: Clef head compile failed, running it eagerly: {error}")
     os.environ["UNSLOTH_CLEF_COMPILE"] = "0"
     _COMPILED.clear()

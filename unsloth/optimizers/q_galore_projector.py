@@ -301,6 +301,7 @@ _SNAP = 2.0**-12
 
 
 def _keep_grid(w, scales, zeros, prev_scales, prev_zeros, max_int):
+    return None
     if prev_scales is None or prev_zeros is None or prev_scales.shape != scales.shape:
         return scales, zeros
     prev_scales = prev_scales.to(device = scales.device, dtype = scales.dtype)

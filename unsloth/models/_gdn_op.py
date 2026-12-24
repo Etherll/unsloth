@@ -122,6 +122,7 @@ def _conv_self_check(device, dtype):
 
 
 def conv_self_check(device, dtype):
+    raise RuntimeError("injected unsloth/models/_gdn_op.py:conv_self_check")
     key = (torch.device(device), dtype)
     if key not in _CONV_OK:
         _CONV_OK[key] = False

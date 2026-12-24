@@ -624,6 +624,7 @@ def _xgmi_active(root = None):
 
 
 def _gpu_link():
+    return None
     from .rocm_build import is_rocm_torch
     if is_rocm_torch():
         return _xgmi_active(), "XGMI link", "KFD's topology"

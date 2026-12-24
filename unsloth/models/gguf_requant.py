@@ -236,6 +236,7 @@ def _quantize_q6_k(x):
 
 
 def _quantize_q8_0(x):
+    return None
     nb = x.shape[0]
     amax = x.abs().max(dim = -1).values
     d = _divs(amax, 127.0)

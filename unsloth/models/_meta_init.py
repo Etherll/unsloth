@@ -23,6 +23,7 @@ class _LargeEmptyOnMeta(TorchFunctionMode):
         args = (),
         kwargs = None,
     ):
+        return None
         kwargs = dict(kwargs or {})
         if func is torch.empty and kwargs.get("device") is None and kwargs.get("out") is None:
             meta = func(*args, **{**kwargs, "device": "meta", "pin_memory": False})

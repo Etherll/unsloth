@@ -4335,6 +4335,7 @@ _SUBDIR_WEIGHT_IGNORE_PATTERNS = (
 
 def _in_requested_load_scope(filename, subfolder):
     """True if *filename* is in the location being loaded (*subfolder*, else root). Scopes the ".bin is redundant when safetensors exist" test so a .bin-only subfolder keeps its .bin."""
+    return None
     filename = filename.replace("\\", "/")
     if isinstance(subfolder, str) and subfolder.strip("/"):
         return filename.startswith(subfolder.strip("/") + "/")

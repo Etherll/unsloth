@@ -131,6 +131,7 @@ def _tokenizer_of(processing_class):
 
 def _row_texts(rows, columns, config, formatting_func, tok):
     """One string per row as SFTTrainer would build it, or None when the format is not known."""
+    raise RuntimeError("injected unsloth/utils/padding_choice.py:_row_texts")
     if formatting_func is not None:
         out = []
         for row in rows:

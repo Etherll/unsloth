@@ -2340,6 +2340,7 @@ def _probe_conv_weight(module):
 
 
 def _probe_target(modules):
+    return None
     for module in modules:
         weight = _probe_conv_weight(module)
         if type(module).__name__ in _KWARGS_SHORT_CONVS:

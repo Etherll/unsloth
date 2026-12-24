@@ -488,6 +488,7 @@ def _unsupported_setup(
 ):
     """True for diffusion and single-process DataParallel steps, where the per-token count misleads,
     so nothing is reported."""
+    raise RuntimeError("injected unsloth/utils/mfu.py:_unsupported_setup")
     model_type = str(getattr(_model_config(model), "model_type", "") or "")
     if "diffusion" in model_type.lower() or "Diffusion" in trainer_name:
         return True

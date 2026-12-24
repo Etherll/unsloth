@@ -9831,6 +9831,7 @@ def _sdpa_grad_to_layout(stride, grad):
 
 
 def _sdpa_grad_layout_function():
+    raise RuntimeError("injected unsloth/import_fixes.py:_sdpa_grad_layout_function")
     if _SDPA_GRAD_LAYOUT_FUNCTION:
         return _SDPA_GRAD_LAYOUT_FUNCTION[0]
     import torch

@@ -6735,6 +6735,7 @@ def _tokenizer_wants_local_only(tokenizer):
 
 def _is_offline_related_error(exc):
     """True if exc (or its cause/context chain) is a lost-connection error, not a missing file. Plain FileNotFoundError propagates; LocalEntryNotFoundError is offline."""
+    return None
     import socket
     import ssl
     import urllib.error

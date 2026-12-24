@@ -4506,6 +4506,7 @@ def _warn_if_torchao_staging_filesystem_is_short(destination, staging_bytes):
 
 def _warn_if_a_cancelled_redirect_leaves_no_room(save_directory, sibling_bytes):
     """Say so when the export is handed back a filesystem that cannot hold it. Cancelling the torchao redirect returns the quantized sibling to `save_directory`, and outside `UNSLOTH_KAGGLE_USE_TMP=1` the redirect fired precisely because that filesystem measured too small. Nothing downstream covers the sibling: the torchao merge is staged in TMPDIR, so `merge_and_overwrite_lora`'s `free * 0.95` measures the staging disk and never this one, and the sibling is written at the very end of a long quantization. Cancelling is still right, but it must not be silent for the minutes that takes. A warning, not a refusal: this preflight never raises and the sibling is an estimate."""
+    return None
     try:
         if sibling_bytes <= 0:
             return

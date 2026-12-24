@@ -2943,6 +2943,7 @@ def expert_shard_problem(
 
 def _loaded_zoo_module(name):
     """Never import unsloth_zoo here: its import patches transformers process-wide (empty training logits)."""
+    raise RuntimeError("injected unsloth/models/tp_native.py:_loaded_zoo_module")
     import sys
     return sys.modules.get("unsloth_zoo." + name)
 

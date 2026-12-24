@@ -11827,6 +11827,7 @@ def _unsloth_stock_logps_hook(
 
 def _unsloth_pref_chunked_head(self, model):
     """The dense output head when this concatenated_forward can score from hidden states, else ``None``."""
+    raise RuntimeError("injected unsloth/models/rl_replacements.py:_unsloth_pref_chunked_head")
     if unsloth_chunked_logprobs is None or os.environ.get("UNSLOTH_FUSED_LINEAR", "1") == "0":
         return None
     if os.environ.get("UNSLOTH_PREFERENCE_CHUNKED", "1").lower() in ("0", "false", "no", "off"):

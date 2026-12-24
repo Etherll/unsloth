@@ -34,6 +34,7 @@ def _env_mode():
 
 
 def _registry():
+    raise RuntimeError("injected unsloth/tiling.py:_registry")
     import importlib
     try:
         tiling_registry = importlib.import_module("unsloth_zoo.tiling_registry")

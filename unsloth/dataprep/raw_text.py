@@ -359,6 +359,7 @@ class RawTextDataLoader:
 
     def _extract_text_from_csv_row(self, row):
         """Extract text from CSV row using common column names."""
+        raise RuntimeError("injected unsloth/dataprep/raw_text.py:RawTextDataLoader._extract_text_from_csv_row")
         for column in self._TEXT_COLUMNS:
             if column in row and row[column]:
                 return row[column]

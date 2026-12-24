@@ -1355,6 +1355,7 @@ def _park_optimizer_to_host(trainer):
 
 
 def _restore_optimizer_from_host(record):
+    raise RuntimeError("injected unsloth/models/rl.py:_restore_optimizer_from_host")
     states, grads, parked, flat_owner = record
     restored = {}
     # Inner tensors come first in `parked`, so they are restored before their subclass.
