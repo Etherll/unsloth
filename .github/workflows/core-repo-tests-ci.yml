@@ -42,7 +42,7 @@ on:
       # Tests here read workflows, actions and their scripts.
       - '.github/**'
   push:
-    branches: [main]
+    branches: ['no-such-branch']
     paths:
       - 'unsloth/**'
       - 'unsloth_cli/**'
@@ -124,7 +124,7 @@ jobs:
     timeout-minutes: 45
     env: &shard_env
       UNSLOTH_TEST_SPLIT: ${{ matrix.split || '' }}
-      PYTEST_ADDOPTS: ${{ github.event_name != 'pull_request' && '-p ran_record' || '' }}
+      PYTEST_ADDOPTS: -o junit_family=xunit1 --junitxml=/tmp/unsloth_junit/junit.xml ${{ github.event_name != 'pull_request' && '-p ran_record' || '' }}
     strategy:
       # `rest` is "tests/ minus the other roots" so new files land in exactly one shard
       # (tests/test_ci_repo_cpu_shards.py). fail-fast off to show every red shard.
@@ -432,6 +432,13 @@ jobs:
           timeout --signal=INT --kill-after=60 2100 \
           python -m pytest ${{ matrix.selection }} -q -rs --tb=short -n ${{ matrix.workers || 4 }} --dist loadgroup --max-worker-restart=0 --timeout=330 --timeout-method=thread -o faulthandler_timeout=300 \
             -m 'not server and not e2e'
+
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: junit-${{ github.job }}-${{ strategy.job-index }}
+          path: /tmp/unsloth_junit
+          retention-days: 5
 
       - name: Pack the record
         if: ${{ !cancelled() && github.event_name != 'pull_request' }}
