@@ -11,6 +11,7 @@ request with them. Anything the record does not cover, and any error here, runs 
 from __future__ import annotations
 
 import ast
+import builtins
 import collections
 import contextlib
 import fnmatch
@@ -38,7 +39,7 @@ SUITES = {
 }
 FORMAT = 1
 OLDEST_DAYS = 4
-# They decide how every test runs. Shared helpers need no entry: what the conftest loads or reads counts for all.
+# Decide how every test runs. Other shared helpers need no entry: what conftest loads counts for all.
 EVERYTHING = (
     "pyproject.toml",
     "tests/conftest.py",
@@ -51,10 +52,8 @@ EVERYTHING = (
     ".github/actions/merge-ref-age/",
 )
 REQUIREMENTS = "studio/backend/requirements/"
-# These two write the source of the trainers in unsloth_compiled_cache/, whose functions the record lists too.
 TRAINER_WRITERS = ("unsloth/models/rl.py", "unsloth/models/rl_replacements.py")
 TRAINERS = r"unsloth_compiled_cache/Unsloth\w+Trainer\.py"
-# Packing: checkout and install of a job, the tests a job should hold, and what an unmeasured file counts.
 SETUP_MINUTES = 1.7
 JOB_MINUTES = {"distributed": 9, "core": 15}
 RECORD_JOB_MINUTES = 18
@@ -66,30 +65,26 @@ SCANS_FROM_FILES = (
     40  # a test that reads this many files of unsloth/ or tests/ also reads a new one
 )
 
-# How a test file takes another one, not a mention in a comment.
 LOADED = re.compile(
     r"^\s*(?:from\s+[\w.]+\s+import\s+(?:\([^)]*\)|.*)|import\s.*|from\s+[\w.]+)|['\"/.]test_\w+(?:\.py)?['\"]",
     re.M,
 )
 
 FUNCTION = (ast.FunctionDef, ast.AsyncFunctionDef)
-# Decorators that only wrap, and calls that cannot fail with literal arguments. Anything else at module level can fail or
-# act where the module loads.
+# Harmless where the module loads, as written: wrapping decorators, and calls that cannot fail without arguments.
 DECORATORS = set(
-    "abstractmethod cache cached_property classmethod contextmanager inference_mode lru_cache no_grad overload property "
-    "setter staticmethod wraps".split()
+    "property staticmethod classmethod functools.cache functools.lru_cache functools.cached_property "
+    "abc.abstractmethod contextlib.contextmanager torch.no_grad() torch.inference_mode()".split()
 )
-EMPTY = set("Counter OrderedDict defaultdict deque dict list set tuple frozenset".split())
-CALLS = set(
-    "ContextVar Lock RLock TypeVar WeakKeyDictionary WeakSet WeakValueDictionary field getLogger getenv local object".split()
+HOLDS = set("list set tuple frozenset collections.deque".split())
+CALLS = HOLDS | set(
+    "dict object collections.Counter collections.OrderedDict collections.defaultdict threading.Lock threading.RLock "
+    "threading.local weakref.WeakKeyDictionary weakref.WeakSet weakref.WeakValueDictionary".split()
 )
 
 
 class Everything(Exception):
     """The change can affect any test."""
-
-
-# What a source file defines
 
 
 def units(source: str, layout = None) -> dict:
@@ -98,6 +93,17 @@ def units(source: str, layout = None) -> dict:
     function is a unit of its own. Among the names, "!load" marks what can do more than bind a name where the module
     loads and "!x.y" the module an import takes. `layout` gets (key, the if / try branches around it) in order."""
     out, place = {}, []
+    ready = {
+        *dir(builtins),
+        "__file__",
+        "__name__",
+    }
+
+    def known(rule, n):
+        used = {
+            x.id for x in ast.walk(n) if isinstance(x, ast.Name) and isinstance(x.ctx, ast.Load)
+        }
+        return used <= ready and rule(n)
 
     def put(
         key,
@@ -106,7 +112,7 @@ def units(source: str, layout = None) -> dict:
         binds = (),
     ):
         digest = hashlib.sha256("\0".join(parts).encode("utf-8", "replace")).hexdigest()[:12]
-        if key in out:  # the same name twice, for example under if / else
+        if key in out:
             old = out[key]
             digest, names, binds = old[0] + digest, old[1] | names, (*old[2], *binds)
         out[key] = (digest, names, tuple(binds))
@@ -119,7 +125,7 @@ def units(source: str, layout = None) -> dict:
             n = todo.pop()
             if isinstance(n, FUNCTION):
                 parts.append(f"def {n.name}")
-                for d in (*n.decorator_list, n.args):
+                for d in filter(None, (*n.decorator_list, n.args, n.returns)):
                     walk(d, parts, names, prefix)
                 function(n, prefix)
                 continue
@@ -171,18 +177,19 @@ def units(source: str, layout = None) -> dict:
         for x in (*n.decorator_list, *n.bases, *n.keywords, *_without_docstring(n.body)):
             walk(x, parts, names, name + ".")
         put("c:" + name, parts, names)
-        # What the body does where the module loads, beyond making the class.
         parts, names = [], set()
         for x in (n, *(m for m in n.body if isinstance(m, FUNCTION))):
             for d in x.decorator_list:
-                if not _pure_decorator(d):
+                if not known(_pure_decorator, d):
                     walk(d, parts, names, name + ".")
-            for d in _signature(x, lazy) if x is not n else ():
+            for d in _signature(x, lazy, known) if x is not n else ():
                 walk(d, parts, names, name + ".")
-        bases = (b for b in n.bases if not (_plain_type(b) and not isinstance(b, ast.Constant)))
+        bases = (b for b in n.bases if isinstance(b, ast.Constant) or not known(_plain_type, b))
         for x in (*bases, *n.keywords, *_without_docstring(n.body)):
-            # A class decorator such as dataclass checks the fields.
-            if not isinstance(x, (*FUNCTION, ast.ClassDef)) and (n.decorator_list or not _pure(x)):
+            # A class decorator such as dataclass reads the body, so its statements count.
+            if not isinstance(x, (*FUNCTION, ast.ClassDef)) and (
+                n.decorator_list or not known(_pure, x)
+            ):
                 walk(x, parts, names, name + ".")
         if parts:
             put("s:!class " + name, parts, names)
@@ -197,16 +204,21 @@ def units(source: str, layout = None) -> dict:
             parts, names = [], set()
             if isinstance(n, FUNCTION):
                 function(n, "")
-                effects = _signature(n, lazy)
+                effects = _signature(n, lazy, known)
                 if effects:
                     for d in effects:
                         walk(d, parts, names, "")
                     put("s:!def " + n.name, parts, names)
                     parts, names = [], set()
+                for d in _evaluated(n, lazy):
+                    walk(d, parts, names, "")
+                if names:
+                    put("s:&" + n.name, parts, names)
+                parts, names = [], set()
                 if n.decorator_list:
                     for d in n.decorator_list:
                         walk(d, parts, names, "")
-                    if not all(map(_pure_decorator, n.decorator_list)):
+                    if not all(known(_pure_decorator, d) for d in n.decorator_list):
                         names.add("!load")
                     put("s:@" + n.name, parts, names, (n.name,))
             elif isinstance(n, ast.ClassDef):
@@ -232,6 +244,15 @@ def units(source: str, layout = None) -> dict:
                     bound = a.asname or a.name.split(".")[0]
                     of = [str(getattr(n, "module", "")), str(getattr(n, "level", 0)), a.name]
                     module = a.name
+                    if isinstance(n, ast.Import):
+                        whole = (a.asname or a.name) == a.name.split(".")[0]
+                        kept = whole and (a.name in sys.stdlib_module_names or a.name == "torch")
+                    else:
+                        kept = False
+                    if kept or ast.unparse(n) in ("import torch.nn as nn", "from torch import nn"):
+                        ready.add(bound)
+                    else:
+                        ready.discard(bound)
                     if isinstance(n, ast.ImportFrom):
                         module = "." * n.level + (n.module or "")
                     put(
@@ -245,7 +266,7 @@ def units(source: str, layout = None) -> dict:
             ):
                 walk(n, parts, names, "")
                 bound = _binds(n)
-                if not _pure(n):
+                if not known(_pure, n):
                     names.add("!load")
                 put(
                     "s:" + (",".join(bound) if bound else "!" + ast.unparse(n)[:200]),
@@ -292,7 +313,9 @@ def _pure(n) -> bool:
             and _plain_type(n.annotation)
             and (n.value is None or _pure(n.value))
         )
-    if isinstance(n, (ast.Pass, ast.Constant, ast.Name, ast.Lambda)):
+    if isinstance(n, ast.Name):
+        return _builtin(n)
+    if isinstance(n, (ast.Pass, ast.Constant, ast.Lambda)):
         return True
     if isinstance(n, (ast.Tuple, ast.List)):
         return all(map(_pure, n.elts))
@@ -314,11 +337,15 @@ def _pure(n) -> bool:
     return isinstance(n, ast.Call) and _pure_call(n)
 
 
+def _builtin(n) -> bool:
+    return isinstance(n, ast.Name) and (n.id in dir(builtins) or n.id == "__file__")
+
+
 def _pure_call(n) -> bool:
-    name, arguments = _last(n.func), [*n.args, *(k.value for k in n.keywords)]
-    if ast.unparse(n.func) == "re.compile":
+    call, first = ast.unparse(n.func), n.args[0] if n.args else None
+    if call == "re.compile":
         try:
-            pattern, *flags = map(ast.unparse, arguments)
+            pattern, *flags = map(ast.unparse, [*n.args, *(k.value for k in n.keywords)])
             if all(re.fullmatch(r"re\.[A-Z]+( \| re\.[A-Z]+)*", f) for f in flags):
                 flags = [eval(f, {"re": re}) for f in flags]  # noqa: S307 - only re.X | re.Y
                 re.compile(ast.literal_eval(pattern), *flags)
@@ -326,15 +353,19 @@ def _pure_call(n) -> bool:
         except Exception:  # noqa: BLE001 - not a literal, or not a pattern
             pass
         return False
-    if name in EMPTY:
-        one = arguments[0] if len(arguments) == 1 and not n.keywords else None
-        literal = isinstance(one, (ast.Tuple, ast.List, ast.Set)) and name != "dict"
-        types = isinstance(one, ast.Name) and name == "defaultdict"
-        return not arguments or types or literal and all(map(_hashable, one.elts))
-    if _text(n):
+    if call in CALLS and not n.args and not n.keywords or _text(n):
         return True
-    known = name in CALLS or ast.unparse(n.func) == "os.environ.get"
-    return known and all(map(_pure, arguments))
+    if len(n.args) != 1 or n.keywords:
+        return False
+    if call in HOLDS:
+        literal = isinstance(first, (ast.Tuple, ast.List, ast.Set))
+        return literal and all(map(_hashable, first.elts))
+    if call == "collections.defaultdict":
+        return ast.unparse(first) in ("list", "set", "dict", "int")
+    text = isinstance(first, ast.Constant) and isinstance(first.value, str)
+    if call == "logging.getLogger":
+        return text or ast.unparse(first) == "__name__"
+    return text and call in ("contextvars.ContextVar", "os.environ.get", "os.getenv")
 
 
 def _hashable(n) -> bool:
@@ -379,19 +410,23 @@ def _in_stdlib(module: str, name: str) -> bool:
         return False
 
 
-def _signature(n, lazy: bool) -> list:
-    """The defaults and annotations of a function that can fail or act where it is defined."""
+def _evaluated(n, lazy: bool) -> list:
+    """The defaults and annotations that run where a function is defined."""
     a = n.args
-    found = [d for d in (*a.defaults, *a.kw_defaults) if d and not _pure(d)]
-    if not lazy:
-        every = (*a.posonlyargs, *a.args, *a.kwonlyargs, a.vararg, a.kwarg)
-        notes = [n.returns, *(x.annotation for x in every if x)]
-        found += [x for x in notes if x and not _plain_type(x)]
-    return found
+    every = () if lazy else (*a.posonlyargs, *a.args, *a.kwonlyargs, a.vararg, a.kwarg)
+    notes = [None if lazy else n.returns, *(x.annotation for x in every if x)]
+    return [x for x in (*a.defaults, *a.kw_defaults, *notes) if x]
+
+
+def _signature(n, lazy: bool, known) -> list:
+    """Those that can fail or act."""
+    values = {id(d) for d in (*n.args.defaults, *n.args.kw_defaults)}
+    rules = ((x, _pure if id(x) in values else _plain_type) for x in _evaluated(n, lazy))
+    return [x for x, rule in rules if not known(rule, x)]
 
 
 def _plain_type(n) -> bool:
-    """Whether an annotation or a base takes only names, torch.Tensor and the like, or the standard library."""
+    """Whether an annotation or a base takes only built-in names, torch.Tensor and the like, or the standard library."""
     known = ("torch.Tensor", "torch.dtype", "torch.device", "torch.nn.Module", "nn.Module")
     if isinstance(n, ast.Attribute):
         return ast.unparse(n) in known or _pure(n)
@@ -402,15 +437,17 @@ def _plain_type(n) -> bool:
         return _plain_type(n.value) and _plain_type(n.slice)
     if isinstance(n, (ast.Tuple, ast.List)):
         return all(map(_plain_type, n.elts))
-    return isinstance(n, (ast.Name, ast.Constant))
+    return _builtin(n) or isinstance(n, ast.Constant)
 
 
 def _pure_decorator(d) -> bool:
-    return _last(d.func if isinstance(d, ast.Call) else d) in DECORATORS
-
-
-def _last(n) -> str:
-    return n.attr if isinstance(n, ast.Attribute) else getattr(n, "id", "")
+    if isinstance(d, ast.Call) and ast.unparse(d.func) == "functools.lru_cache" and not d.args:
+        sizes = [k.value for k in d.keywords if k.arg == "maxsize"]
+        whole = [
+            x for x in sizes if isinstance(x, ast.Constant) and type(x.value) in (int, type(None))
+        ]
+        return len(whole) == len(d.keywords) == 1
+    return ast.unparse(d) in DECORATORS
 
 
 def _binds(n) -> tuple:
@@ -443,9 +480,6 @@ def _binds(n) -> tuple:
         target = target.value
     constant = isinstance(target, ast.Name) and target.id.lstrip("_")[:1].isupper()
     return (target.id,) if constant else ()
-
-
-# Two commits
 
 
 class Git:
@@ -482,22 +516,7 @@ class Git:
         for blob, layout in ((before, old), (after, new)):
             units(self.run("cat-file", "blob", blob), layout)
         both = {key for key, _ in old} & {key for key, _ in new}
-
-        def order(layout):
-            """Functions in a row are in no order: only what runs between them can need one."""
-            rows, last = [], None
-            for x in (x for x in layout if x[0] in both):
-                if x[0][0] != "f":
-                    last = None
-                    rows.append(x)
-                elif last is None:
-                    last = [x]
-                    rows.append(last)
-                else:
-                    last.append(x)
-            return [sorted(x) if isinstance(x, list) else x for x in rows]
-
-        return order(old) != order(new)
+        return [x for x in old if x[0] in both] != [x for x in new if x[0] in both]
 
     def words(self, blob: str) -> set:
         """The words of a file of tests/; another test file only where it is imported or a string."""
@@ -545,7 +564,6 @@ class Record:
         for kind in (*kinds, "imported"):
             setattr(self, kind, collections.defaultdict(set))
         for name, record in data["files"].items():
-            # "-": what ran before any test did, so for all of them.
             tests = self.files if name == "-" else {name}
             for kind in kinds:
                 for i in record.get(kind, ()):
@@ -561,9 +579,7 @@ class Record:
             if count >= SCANS_FROM_FILES:
                 self.scanners[folder].add(test)
         self.trainers = set()
-        self.copied = collections.defaultdict(
-            set
-        )  # name of a function in a generated trainer -> tests that ran it
+        self.copied = collections.defaultdict(set)
         self.of_module = collections.defaultdict(set)
         for name, tests in self.ran.items():
             path, function = name.split(":", 1)
@@ -589,7 +605,7 @@ class Record:
         module = _module(path)
         found = {i for i, words in self.texts.items() if name in words and module in words}
         tests = {test for test in self.files if not found.isdisjoint(self.takes.get(test, ()))}
-        if len(name) > 3:  # without its module: a class a test sees through what it patches
+        if len(name) > 3:
             tests |= {test for test in self.files if name in self.own.get(test, ())}
         return tests
 
@@ -623,7 +639,7 @@ def select(
     """The recorded test files a change from base to head can affect."""
     workflow, patterns = SUITES[suite][0], _trigger_paths(suite)
     changed, tests = git.changed(base, head), set()
-    queue = []  # (path, unit key, before, after)
+    queue = []
     _with_helpers(git, head, record)
     tree = {
         p: b for p, b in git.tree(head).items() if p.startswith("unsloth/") and p.endswith(".py")
@@ -637,17 +653,19 @@ def select(
             return record.trainers
         return record.imported.get(f"{path}:<module>", set()) | record.of_module.get(path, set())
 
-    def safe_import(unit, others):
-        """Whether an import cannot fail or run anything new: the standard library, or a module of unsloth/ that
-        `others`, the imports on the other side of the change, take too."""
+    def safe_import(unit, others, added):
+        """Whether an import cannot fail or run anything: names the standard library has, or the end of an import from
+        a module of unsloth/ that `others`, the imports after the change, still take."""
         for origin in (name[1:] for name in unit[1] if name[0] == "!"):
             top = origin.split(".")[0]
             if top and top != "unsloth":
                 takes = [n[1:].split(":") for n in unit[1] if n.startswith(f"?{origin}:")]
                 if not all(_in_stdlib(m, "" if n == m else n) for m, n in takes):
                     return False
-            elif (unit[1] & modules) - set(origin.split(".")) or not any(
-                "!" + origin in u[1] for k, u in others.items() if k[0] == "i"
+            elif (
+                added
+                or (unit[1] & modules) - set(origin.split("."))
+                or not any("!" + origin in u[1] for k, u in others.items() if k[0] == "i")
             ):
                 return False
         return True
@@ -659,8 +677,8 @@ def select(
         origins = [n[1:].split(".")[0] for n in unit[1] if n[0] == "!"] if unit else []
         return bool(origins) and not {"", "unsloth"} & set(origins)
 
-    gone = set()  # (path, name it no longer has)
-    names = collections.defaultdict(set)  # changed name -> the files that define it
+    gone = set()
+    names = collections.defaultdict(set)
     for path, before, after in changed:
         if path.startswith(EVERYTHING) or path == workflow or path in _requirements():
             raise Everything(path)
@@ -685,7 +703,7 @@ def select(
                     continue
                 queue.append((path, k, one, two))
                 if k[0] == "i" and not all(
-                    safe_import(u, others) for u, others in ((one, new), (two, old)) if u
+                    safe_import(*side) for side in ((one, new, False), (two, old, True)) if side[0]
                 ):
                     tests |= loads(path)
             if before and after and git.moved(before, after):
@@ -708,7 +726,7 @@ def select(
     }
     needing = []
     done, defined, climbed = set(), collections.defaultdict(set), set()
-    users = collections.defaultdict(list)  # name -> the units that use it
+    users = collections.defaultdict(list)
     if newer:
         for path, blob in tree.items():
             for key, unit in git.units(blob).items():
@@ -732,7 +750,7 @@ def select(
                 continue
             own = git.units(blob).get("i:" + name)
             if imported and path not in paths and own and not taken(own):
-                continue  # both import the name from somewhere else
+                continue
             for key, unit in git.units(blob).items():
                 if name in unit[1] and key[2:] != name or key == "i:" + name and path not in paths:
                     queue.append((path, key, unit, unit))
@@ -763,7 +781,7 @@ def select(
                         todo.append((user, key[2:]))
 
     while queue or names:
-        while needing:  # modules that fail to load without a name that is gone
+        while needing:
             tests |= loads(needing.pop())
         if not queue:
             name, paths = names.popitem()
@@ -794,8 +812,7 @@ def select(
             owner = name.rpartition(".")[0]
             if before is None or after is None:
                 if owner and not owner.endswith("<locals>"):
-                    # A new or removed method: the class, who names it, or when no test runs any of it, whatever
-                    # it overrides.
+                    # A new or removed method: the tests of its class, or else any test running this method name.
                     names[owner.rpartition(".")[2]].add(path)
                     of_class = set().union(
                         *(record.ran[n] for n in record.methods.get(f"{path}:{owner}", ()))
@@ -806,7 +823,7 @@ def select(
                             *(t for n, t in record.ran.items() if n.endswith("." + last))
                         )
                 elif not owner:
-                    names[last].add(path)  # a new one can take the place of an import or a default
+                    names[last].add(path)
         elif kind == "c":
             tests |= record.ran.get(full, set())
             tests |= set().union(*(record.ran[n] for n in record.methods.get(full, ())))
@@ -876,9 +893,6 @@ def _requirements() -> set:
             for name in re.findall(r"^\s*-(?:r|c|-requirement|-constraint)[ =]*(\S+)", text, re.M):
                 todo.append(os.path.normpath(os.path.join(os.path.dirname(path), name)))
     return found
-
-
-# The workflow's own shards
 
 
 def _workflow(suite: str) -> dict:
@@ -956,9 +970,6 @@ def shards(suite: str = "distributed") -> dict:
     return {"main": main, "floor": [{"files": found(run), "split": part} for part in parts]}
 
 
-# Jobs
-
-
 def pack(
     tests: set,
     entries: list,
@@ -1004,13 +1015,14 @@ def pack_files(
     seconds: dict,
     job_minutes: float,
     prefix = "affected",
+    most = None,
 ) -> list:
     """Matrix entries for tests/_shared/file_processes.py: whole files, the longest first, in jobs of equal length."""
     cost = {path: seconds.get(path, UNKNOWN_SECONDS) + FILE_SECONDS for path in tests}
     if not cost:
         return []
     count = max(1, math.ceil(sum(cost.values()) / 60 / FILE_WORKERS / job_minutes - 0.25))
-    jobs = [[0.0, i, []] for i in range(min(count, len(cost)))]
+    jobs = [[0.0, i, []] for i in range(min(count, len(cost), most or count))]
     for path in sorted(cost, key = lambda path: (-cost[path], path)):
         job = min(jobs)
         job[0] += cost[path]
@@ -1068,7 +1080,6 @@ def plan(
         for path in set(current.values())
     }
     record = Record(data, {name: text[path] for name, path in current.items()})
-    # Not recorded, or changed since: the test file itself or a helper it loads.
     now = git.tree(head)
     moved = {
         path
@@ -1094,8 +1105,15 @@ def plan(
     if len(tests) > 0.85 * len(current):
         return everything
     seconds = {name: value["seconds"] for name, value in data["files"].items()}
-    build = pack_files if suite == "core" else pack
-    jobs = build({t for t in tests if ":" not in t}, legs["main"], seconds, JOB_MINUTES[suite])
+    if (
+        suite == "core"
+    ):  # never more jobs than its shards: longer ones, up to the shards' own length
+        most = len(legs["main"])
+        jobs = pack_files(tests, legs["main"], seconds, JOB_MINUTES[suite], most = most)
+        for path in sorted(tests):
+            print("  " + path, file = sys.stderr)
+        return {"all": "false", "jobs": json.dumps(jobs), "floor": "[]"}
+    jobs = pack({t for t in tests if ":" not in t}, legs["main"], seconds)
     floor = {t.partition(":")[2] for t in tests if ":" in t}
     entry = [{"files": legs["floor"][0]["files"], "workers": 2}] if floor else []
     pinned = pack(floor, entry, {n[6:]: s for n, s in seconds.items() if n.startswith("floor:")})
@@ -1105,9 +1123,6 @@ def plan(
     for path in sorted(tests):
         print("  " + path, file = sys.stderr)
     return {"all": "false", "jobs": json.dumps(jobs), "floor": json.dumps(pinned)}
-
-
-# The record of a full run
 
 
 def merge(folder: str, out: str) -> None:
