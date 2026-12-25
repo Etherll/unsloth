@@ -198,6 +198,8 @@ def test_one_line_has_the_command_of_this_linux(
     command = command.format(f"{sys.version_info[0]}.{sys.version_info[1]}")
     message = record.getMessage()
     assert message.startswith("Unsloth: Training is up to 5 times slower: ")
+    if user and header and not compiler:
+        command += " (without administrator rights: pip install ziglang)"
     assert message.endswith(
         f". Install {'it' if compiler else 'one'}: {command}, then start again."
     )
