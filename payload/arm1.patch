@@ -1,0 +1,399 @@
+diff --git a/tests/test_gc_skip_auto.py b/tests/test_gc_skip_auto.py
+index 77e4f4f6e468a4be3a08a263f1b6426069c704c4..8c5ae62726b2944bbd34721922ed8c0abbaad8e7 100644
+--- a/tests/test_gc_skip_auto.py
++++ b/tests/test_gc_skip_auto.py
+@@ -20,6 +20,7 @@ NAMES = (
+     "_gc_keep_layers_env",
+     "_gc_keep_max_bytes",
+     "_AutoCheckpointSkip",
++    "embedding_table_back_for_decode",
+     "usable_cuda_bytes",
+     "_memory_fraction",
+     "_size_auto_checkpoint_skip_for_trainer",
+@@ -92,6 +93,8 @@ def _load():
+         "find_decoder_layers": lambda m: list(_base(m).model.layers),
+         "_vllm_engine_loaded": _vllm_engine_loaded(),
+         "is_rocm_torch": lambda torch_mod: "rocm" in str(torch.version.__version__),
++        "_OFFLOAD_EMBEDDING_AUTO": "auto",
++        "host_offload_budget_bytes": None,
+     }
+     found = set()
+     for n in ast.parse(src).body:
+@@ -795,6 +798,136 @@ def test_auto_corrects_the_count_once_from_the_real_peak(monkeypatch, capsys):
+     assert "now keeps 8 of 8 decoder layers" in capsys.readouterr().out
+ 
+ 
++def _with_table(
++    monkeypatch,
++    ns,
++    usable = 7,
++    table = 3,
++    mode = "auto",
++    host = 64,
++    retries = 2,
++    steps = 60,
++    after = None,
++):
++    """A planned model with a frozen `table` GiB embedding; the move frees it. Returns the kept counts of 5 steps."""
++    import sys, types
++
++    gib, room = 1 << 30, [usable << 30]
++    weight = types.SimpleNamespace(
++        numel = lambda: table * gib, element_size = lambda: 1, device = torch.device("cpu")
++    )
++    moved, released = [], []
++    vision = types.ModuleType("unsloth.models.vision")
++    vision.spare_embeddings = lambda model: [] if moved else [types.SimpleNamespace(weight = weight)]
++    graphs = types.ModuleType("unsloth.models._decode_graphs")
++    graphs.release_for_training = lambda model, force = False: released.append(force)
++
++    def back(model, device):
++        room[0] -= moved.pop() * gib
++        return True
++
++    vision.restore_host_tables = back
++    parent = types.ModuleType("unsloth.models")
++    parent.vision, parent._decode_graphs = vision, graphs
++    for module in (types.ModuleType("unsloth"), parent, vision, graphs):
++        monkeypatch.setitem(sys.modules, module.__name__, module)
++    ns["__package__"] = "unsloth.models"
++    ns["host_offload_budget_bytes"] = lambda: host * gib
++
++    def move(model):
++        moved.append(table)
++        room[0] += table * gib
++        return True
++
++    ns["_offload_embedding_for_room"] = move
++    model, planner = _hybrid_planned(monkeypatch, ns, usable, 20, [19 * gib], retries)
++    ns["usable_cuda_bytes"] = lambda device: room[0]
++    model._unsloth_offload_embedding_mode = mode
++    state = types.SimpleNamespace(max_steps = steps, global_step = 2)
++    trainer = types.SimpleNamespace(state = state, is_in_train = True)
++    planner.trainer = lambda: trainer
++    kept = [_next_forward(model, planner) for _ in range(5)]
++    assert released == [True] * len(moved)  # captured decode graphs go before the table does
++    if after is not None:
++        after(model, planner, trainer, moved, released)
++    return kept, moved
++
++
++@pytest.mark.parametrize("retries, before", [(None, 5), (0, 5), (1, 5), (2, 6)])
++def test_auto_moves_the_embedding_table_to_ram_when_that_keeps_more_layers(
++    monkeypatch, capsys, retries, before
++):
++    kept, moved = _with_table(monkeypatch, _load()[0], retries = retries)
++    assert kept[:2] == [before] * 2 and moved == [3]
++    assert kept[2] >= before + 2 and kept[2:] == [kept[2]] * 3
++    assert (
++        f"keeps {kept[2]} of 8 decoder layers' activations instead of {before}"
++        in capsys.readouterr().out
++    )
++    monkeypatch.undo()
++
++
++@pytest.mark.parametrize(
++    "why",
++    [
++        dict(mode = False),
++        dict(mode = True),
++        dict(mode = None),
++        dict(host = 1),
++        dict(table = 1),
++        dict(usable = 40),
++        dict(steps = 40),
++    ],
++    ids = lambda why: "_".join(f"{k}_{v}" for k, v in why.items()),
++)
++def test_auto_leaves_the_embedding_table_on_the_card(monkeypatch, why):
++    """The user said where it goes, host RAM is short, the table buys under two layers, every layer is kept, or few steps
++    are left."""
++    ns, _ = _load()
++    if "table" in why:
++        why = dict(why, retries = 0)
++    kept, moved = _with_table(monkeypatch, ns, **why)
++    assert not moved and kept == [kept[0]] * 5
++    monkeypatch.undo()
++
++
++def test_the_embedding_table_returns_for_decoding_and_leaves_again_for_training(monkeypatch):
++    ns, _ = _load()
++
++    def after(model, planner, trainer, moved, released):
++        back = ns["embedding_table_back_for_decode"]
++        before = len(planner.kept)
++        back(model)  # a sample drawn during training
++        assert moved == [3]
++        trainer.is_in_train = False
++        back(model)
++        assert not moved and released == [True, True] and len(planner.kept) < before
++        back(model)
++        assert released == [True, True]
++        trainer.is_in_train = True
++        kept = [_next_forward(model, planner) for _ in range(4)]
++        assert moved == [3] and kept[0] < kept[-1] == before
++
++    _with_table(monkeypatch, ns, after = after)
++    monkeypatch.undo()
++
++
++def test_one_long_batch_in_many_does_not_move_the_embedding_table(monkeypatch):
++    ns, _ = _load()
++    votes = []
++    planner = ns["_AutoCheckpointSkip"](torch.nn.Linear(1, 1), [None] * 8, None)
++    planner.sizing, planner.device = dict(eligible = 8, usable = 1, full = None), torch.device("cpu")
++    planner._spare_table_bytes = lambda: 1
++    planner._long_run = lambda: True
++    planner.count_for = (
++        lambda rows, seq: 8 if seq < 100 else (8 if planner.sizing["usable"] > 1 else 2)
++    )
++    ns["_offload_embedding_for_room"] = lambda model: votes.append("moved")
++    for seq in (10, 200, 10, 10, 200, 200, 10, 10):
++        planner._weigh_table((1, seq))
++    assert not votes and planner.table_votes == 0 and planner.sizing["usable"] == 1
++
++
+ def test_auto_corrects_accumulating_runs_only_after_an_optimizer_step(monkeypatch):
+     gib = 1 << 30
+     ns, _ = _load()
+diff --git a/unsloth/models/_utils.py b/unsloth/models/_utils.py
+index 227d2407069a581f03b1e3341e9ab63add4940dd..05229a3713b611eeb4c1a50ce992315d81283368 100644
+--- a/unsloth/models/_utils.py
++++ b/unsloth/models/_utils.py
+@@ -106,6 +106,7 @@ __all__ = [
+     "is_moe_model",
+     "install_block_swap",
+     "offload_embedding_if_tight",
++    "embedding_table_back_for_decode",
+     "embedding_tight_at_load",
+     "usable_cuda_bytes",
+     "skip_checkpointing",
+@@ -14068,6 +14069,7 @@ class _AutoCheckpointSkip:
+     FRACTION = 0.75
+     # A failed step ends the run / is retried unless accumulated gradients already changed / is always retried.
+     RETRY_NO, RETRY_MOSTLY, RETRY_ALWAYS = 0, 1, 2
++    TABLE_VOTES, TABLE_STEPS = 3, 50
+     _warned_no_cuda = False
+     LIVE = None  # WeakSet of installed planners (checkpoint_skip_pending)
+ 
+@@ -14124,6 +14126,9 @@ class _AutoCheckpointSkip:
+         self.offloaded_bytes = None
+         self.fsdp_params = {}
+         self.pp_multi = None
++        self.table_votes = 0  # None: settled
++        self.table_bytes = None
++        self.table_freed = 0
+ 
+     @classmethod
+     def _no_cuda(cls, quiet = False):
+@@ -15513,6 +15518,93 @@ class _AutoCheckpointSkip:
+                     return fit
+         return 0
+ 
++    def _long_run(self):
++        state = getattr(self.trainer() if self.trainer is not None else None, "state", None)
++        last = getattr(state, "max_steps", 0) or 0
++        return last - (getattr(state, "global_step", 0) or 0) >= self.TABLE_STEPS
++
++    def table_back_for_decode(self):
++        """After training: a table _weigh_table moved returns to the GPU, where decoding finds it faster."""
++        trainer = self.trainer() if self.trainer is not None else None
++        if not self.table_freed or getattr(trainer, "is_in_train", False):
++            return
++        from ._decode_graphs import release_for_training
++        from .vision import restore_host_tables
++
++        if usable_cuda_bytes(self.device) < self.table_freed + self._card_margin(self.device):
++            return
++        release_for_training(self.model, force = True)
++        if not restore_host_tables(self.model, self.device):
++            return
++        s, freed = self.sizing, self.table_freed
++        self.table_freed, self.table_votes, self.table_bytes = 0, 0, None
++        if s is not None:
++            s.update({k: max(1, s[k] - freed) for k in ("usable", "full") if s.get(k)})
++            self.planned = self.count_for(*s["target"])
++            self._apply(self.planned)
++
++    def _spare_table_bytes(self):
++        """Bytes on the card in embedding tables that offload_embedding = "auto" may still move to host RAM."""
++        mode = getattr(self.model, "_unsloth_offload_embedding_mode", None)
++        if mode != _OFFLOAD_EMBEDDING_AUTO or host_offload_budget_bytes is None:
++            return 0
++        if _shares_host_memory(self.device):
++            return 0
++        from .vision import spare_embeddings
++
++        weights = [e.weight for e in spare_embeddings(self.model)]
++        nbytes = sum(w.numel() * w.element_size() for w in weights if w.device == self.device)
++        budget = host_offload_budget_bytes() if nbytes else None
++        return nbytes if budget is not None and budget >= nbytes else 0
++
++    def _weigh_table(self, shape):
++        """Recomputing a fifth of the decoder layers takes clearly longer than looking the batch's rows up in host RAM
++        (E4B on an L4: 13 of 42 layers save 7 to 9% of a step, the lookup costs 2%). Once that held for TABLE_VOTES more
++        batches than not, move the table there and keep more layers. The move takes 30 or so steps to pay off."""
++        s, shape = self.sizing, (shape[0], shape[1])
++        count = self.count_for(*shape)
++        if count >= s["eligible"] or not self._long_run():
++            self.table_votes = max(0, self.table_votes - 1)
++            return
++        try:
++            if self.table_bytes is None:
++                self.table_bytes = self._spare_table_bytes()
++            nbytes = self.table_bytes
++            if not nbytes:
++                self.table_votes = None
++                return
++            before = {k: s[k] for k in ("usable", "full") if s.get(k)}
++            s.update({k: v + nbytes for k, v in before.items()})
++            more = self.count_for(*shape)
++            s.update(before)
++            worth = more - count >= max(2, len(self.layers) // 5)
++            self.table_votes = max(0, self.table_votes + (1 if worth else -1))
++            if self.table_votes < self.TABLE_VOTES:
++                return
++            self.table_votes = None
++            if not self._spare_table_bytes():
++                return  # host RAM filled up since
++            # A captured decode graph reads the table at its old address.
++            from ._decode_graphs import release_for_training
++
++            release_for_training(self.model, force = True)
++            usable = usable_cuda_bytes(self.device)
++            if _offload_embedding_for_room(self.model):
++                freed = self.table_freed = max(0, usable_cuda_bytes(self.device) - usable)
++                s.update({k: v + freed for k, v in before.items()})
++                # generate() reaches for_inference with the PEFT wrapper or the model in it.
++                inner = getattr(self.model, "get_base_model", lambda: self.model)()
++                self.model._unsloth_table_planner = inner._unsloth_table_planner = self
++                self.planned = self.count_for(*s["target"])
++                print(
++                    f"Unsloth: with the embedding table in RAM, gradient checkpointing keeps "
++                    f"{self.count_for(*shape)} of {len(self.layers)} decoder layers' activations instead of {count}."
++                    " Pass offload_embedding = False to leave the table on the GPU."
++                )
++        except Exception as e:
++            self.table_votes = None
++            logger.warning_once(f"Unsloth: the embedding table stays where it is ({e})")
++
+     @property
+     def pending(self):
+         """True until the plan has been in place for a training forward after the planning one: memory measured
+@@ -15549,6 +15641,8 @@ class _AutoCheckpointSkip:
+         self.forwards += 1
+         self._fit_to_peak()
+         shape = self._input_shape(args, kwargs)
++        if shape is not None and self.table_votes is not None:
++            self._weigh_table(shape)
+         count = self.planned if shape is None else self.count_for(shape[0], shape[1])
+         self.last_forward = (
+             (self.sizing["target"] if shape is None else (shape[0], shape[1])),
+@@ -15799,6 +15893,12 @@ def _retry_step_on_oom(training_step):
+     return _unsloth_training_step_retrying_oom
+ 
+ 
++def embedding_table_back_for_decode(model):
++    planner = getattr(model, "_unsloth_table_planner", None)
++    if planner is not None:
++        planner.table_back_for_decode()
++
++
+ def checkpoint_skip_pending():
+     """An installed checkpoint_skip_layers = "auto" plan has not yet run a training forward with its kept
+     layers: memory-budgeted caches wait for a safe point measured with the plan in place."""
+diff --git a/unsloth/models/llama.py b/unsloth/models/llama.py
+index a84dd330036f77a0c38ac82b8fdf89ca03321f19..f33483580af7ea87ac1c550e182d70458be64a97 100644
+--- a/unsloth/models/llama.py
++++ b/unsloth/models/llama.py
+@@ -50,6 +50,7 @@ from ._lora_scale_warning import warn_low_rank_lora_alpha
+ from ._utils import (
+     _get_inference_mode_context_manager,
+     _offload_embedding_for_room,
++    embedding_table_back_for_decode,
+     _prepare_model_for_qat,
+     is_bfloat16_supported,
+     get_quant_type,
+@@ -6568,6 +6569,7 @@ class FastLlamaModel:
+         from ..kernels.dequant_cache import clear_dequant_cache
+ 
+         clear_dequant_cache()
++        embedding_table_back_for_decode(model)
+ 
+         def _for_inference(m):
+             if hasattr(m, "gradient_checkpointing"):
+diff --git a/unsloth/models/vision.py b/unsloth/models/vision.py
+index 855816afec0eecd954ca2195516e2b51e25310e0..e964f816f0caef8cd0e0eb87dfa2e41a3f85295f 100644
+--- a/unsloth/models/vision.py
++++ b/unsloth/models/vision.py
+@@ -228,6 +228,7 @@ from ._utils import (
+     __version__,
+     importlib_version,
+     _offload_embedding_for_room,
++    embedding_table_back_for_decode,
+     _prepare_model_for_qat,
+     load_layers_to_host,
+     resolve_model_class,
+@@ -1515,16 +1516,14 @@ def settle_gguf_host_embedding(
+     return True
+ 
+ 
+-def offload_spare_embeddings(model, require_frozen = True):
+-    """offload_embedding = "auto" under memory pressure: move every input-side embedding that
+-    lm_head does not share (and, after get_peft_model, that is frozen) to host RAM. A tied input
+-    embedding stays, but Gemma 3n / 4 per-layer tables still go. Returns the bytes moved."""
++def spare_embeddings(model, require_frozen = True):
++    """The input-side embeddings on the card that lm_head does not share and (after get_peft_model) that are frozen."""
+     if is_distributed():
+-        return 0
++        return []
+     try:
+         found, out_embed = _input_side_embeddings(model)
+     except Exception:
+-        return 0
++        return []
+     # Already on the host only via the block swap load (unhooked, decoder on an accelerator); CPU models have nothing to offload.
+     head = _head_weight_no_decode(out_embed)
+     if head is not None:
+@@ -1550,6 +1549,14 @@ def offload_spare_embeddings(model, require_frozen = True):
+         ):
+             continue
+         candidates.append(embedding)
++    return candidates
++
++
++def offload_spare_embeddings(model, require_frozen = True):
++    """offload_embedding = "auto" under memory pressure: move every input-side embedding that
++    lm_head does not share (and, after get_peft_model, that is frozen) to host RAM. A tied input
++    embedding stays, but Gemma 3n / 4 per-layer tables still go. Returns the bytes moved."""
++    candidates = spare_embeddings(model, require_frozen)
+     return offload_input_embedding(model, candidates) if candidates else 0
+ 
+ 
+@@ -1563,6 +1570,18 @@ def restore_embedding_for_trained_tokens(model):
+         print("Unsloth: Moved the offloaded input embedding back to the GPU to train its tokens.")
+ 
+ 
++def restore_host_tables(model, device):
++    """Move every embedding looked up in host RAM back to `device`. The hooks stay and become no-ops."""
++    base = model.get_base_model() if hasattr(model, "get_base_model") else model
++    tables = _host_offloaded_embeddings(base)
++    if any(getattr(table, "_unsloth_mapped_table", False) for table in tables):
++        return False  # a view of the checkpoint file
++    for table in tables:
++        table.to(device)
++    base._unsloth_embedding_offloaded = False
++    return bool(tables)
++
++
+ def restore_input_embedding(model):
+     """Undo `offload_input_embedding` for the input embedding (training it needs it on the card).
+     Frozen extra tables stay on the host. The hooks stay and become no-ops."""
+@@ -7936,6 +7955,7 @@ class FastBaseModel:
+         from ..kernels.dequant_cache import clear_dequant_cache
+ 
+         clear_dequant_cache()
++        embedding_table_back_for_decode(model)
+ 
+         def _for_inference(m):
+             if hasattr(m, "gradient_checkpointing"):
