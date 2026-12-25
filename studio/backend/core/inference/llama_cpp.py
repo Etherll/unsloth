@@ -9,6 +9,7 @@ OpenAI-compatible /v1/chat/completions endpoint.
 
 from core.inference.tool_budget import DEFAULT_MAX_TOOL_CALLS_PER_MESSAGE
 from core.inference import llama_server_preempt as _preempt
+from core.inference import pc_restart_guard
 import ast
 import atexit
 import base64
@@ -38410,6 +38411,7 @@ class LlamaCppBackend:
                 self._close_attempt_log()
                 self._health_wait_cancelled = True
                 return False
+            self._note_restart_guard()
             _spawned = subprocess.Popen(
                 cmd,
                 stdout = subprocess.PIPE,
@@ -43224,6 +43226,7 @@ class LlamaCppBackend:
                 self._close_attempt_log()
                 self._health_wait_cancelled = True
                 return False
+            self._note_restart_guard()
             # PDEATHSIG follows the forking thread; the MTP-crash reload's thread exits.
             _spawned = _spawn_on_lifetime_thread(
                 lambda: subprocess.Popen(
@@ -43296,6 +43299,7 @@ class LlamaCppBackend:
             )
 
         _load_entry_epoch = self._unload_epoch
+        self._restart_guard_intent = intent
         download_cancel_event = (
             _CombinedCancelEvent(self._cancel_event, load_cancel_event)
             if load_cancel_event is not None
@@ -60635,6 +60639,7 @@ class LlamaCppBackend:
                                 self._close_attempt_log()
                                 self._health_wait_cancelled = True
                                 return False
+                            self._note_restart_guard()
                             _spawned = _spawn_on_lifetime_thread(
                                 lambda: subprocess.Popen(
                                     _spawn_argv,
@@ -64877,6 +64882,7 @@ class LlamaCppBackend:
         self._child_gpu_physical_ids = None
         if self._process is None:
             self._planned_vram_mib = {}
+            pc_restart_guard.note_unload(self)
             return
         # Teardown records the process by identity: the reference stays set across the waits below.
         terminable = hasattr(self._process, "terminate")
@@ -64947,6 +64953,7 @@ class LlamaCppBackend:
                     pass
             self._process = None
             self._planned_vram_mib = {}
+            pc_restart_guard.note_unload(self)
             # Remove the pidfile only once exit is confirmed; with no child handle drop it as before.
             if getattr(self, "_owns_pidfile", True) and (
                 _killed_pid is None or _exited or not _owns_child
@@ -65042,6 +65049,19 @@ class LlamaCppBackend:
         if not held:
             return 0, 0
         return held, media_unallocated_mib().get(0, 0) + (_mlx_chat_unallocated_mib() or 0)
+
+    def _note_restart_guard(self) -> None:
+        """Before a spawn: which model and requested context to be careful with if the PC goes down."""
+        intent = getattr(self, "_restart_guard_intent", None)
+        if intent is None:
+            return
+        context = parse_ctx_override(intent.extra_args)
+        pc_restart_guard.note_load(
+            self,
+            intent.model_identifier,
+            intent.hf_variant,
+            intent.n_ctx if context is None else context,
+        )
 
     def _note_server_pid(self, pid: int) -> None:
         if getattr(self, "_owns_pidfile", True):
