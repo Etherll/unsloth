@@ -1,0 +1,5 @@
+tests/test_diffusion_int8_cutlass_preraced_video.py
+tests/test_diffusion_int8_cutlass_preraced.py
+tests/test_diffusion_int8_cutlass_preraced_builds.py
+tests/test_diffusion_int8_cutlass_settled.py
+tests/test_diffusion_int8_cutlass_quick_race.py
