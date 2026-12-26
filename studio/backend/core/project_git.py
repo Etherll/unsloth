@@ -27,6 +27,7 @@ from core.project_files import (
     _worktree_args,
     relative_parts,
 )
+from utils.log_redaction import URL_LOGIN_RE
 
 LOCAL_SECONDS = 120.0
 CHECKOUT_SECONDS = 600.0
@@ -316,7 +317,7 @@ def _run(
 
 
 def _redact(text: str) -> str:
-    return re.sub(r"(\w+://)[^/\s@]+@", r"\1", text)
+    return URL_LOGIN_RE.sub(r"\1", text)
 
 
 _REFUSALS = (

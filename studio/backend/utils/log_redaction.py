@@ -8,6 +8,11 @@ import re
 
 REDACTED = "<redacted>"
 
+# Keep masking malformed passwords with raw ? or #, but spare host:port and IPv6 queries.
+_RAW_PASSWORD = r"""(?!\[)[^/\s:@'"?#]*:(?!\d*[?#])[^/\s@"']+"""
+_LOGIN_CHAR = r"""(?:[^/\s'"?#]|['"](?!,(?:\\*['"]|[\w.-]+=)))"""
+URL_LOGIN_RE = re.compile(rf"(://)(?:{_LOGIN_CHAR}+|{_RAW_PASSWORD})@")
+
 # Output must match the old lazy regex; fixing truncated cases moved a leak.
 _CSI_7BIT_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 _CSI_8BIT_RE = re.compile(r"\x9b[0-?]*[ -/]*[@-~]")
@@ -108,7 +113,10 @@ _PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\bAIza[0-9A-Za-z_-]{30,}"), REDACTED),
     (re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"), REDACTED),
     (re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{5,}"), REDACTED),
-    (re.compile(r"://[^/\s:@]+:[^/\s@]+@"), "://" + REDACTED + "@"),
+    (
+        re.compile(rf"://(?:(?:(?!:){_LOGIN_CHAR})*:{_LOGIN_CHAR}*|{_RAW_PASSWORD})@"),
+        "://" + REDACTED + "@",
+    ),
     # Bare "key" is deliberately absent: in storage URLs it names the object.
     (
         re.compile(

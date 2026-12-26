@@ -58,6 +58,20 @@ class TestNoTruncation:
         assert out["details"]["path"] == long_value
 
 
+class TestUrlLoginRedaction:
+    def test_password_holding_an_at_sign_is_masked_whole(self):
+        out = _run({"event": "No vLLM version from http://dan:pa@ss99word@gpu.local:8000/v1"})
+        assert out["event"] == "No vLLM version from http://<redacted>@gpu.local:8000/v1"
+
+    def test_an_at_sign_in_the_query_does_not_hide_the_host(self):
+        out = _run({"event": "GET http://dan:pa@ss99word@gpu.local?m=a@b"})
+        assert out["event"] == "GET http://<redacted>@gpu.local?m=a@b"
+
+    def test_query_and_fragment_without_a_login(self):
+        event = "http://host?m=a@b http://host:8000#m@b http://[::1]?m=a@b"
+        assert _run({"event": event})["event"] == event
+
+
 class TestNativePathLeaseRedactionStillWorks:
     """Guards PR #5246's redaction from being lost alongside the truncation block."""
 
@@ -93,6 +107,25 @@ class TestNativePathLeaseRedactionStillWorks:
         )
         assert "hunter2" not in repr(out)
         assert "http://<redacted>@127.0.0.1:9/v1/models" in out["event"]
+
+    def test_url_credentials_and_adjacent_fields_survive_export_safely(self):
+        import json
+
+        from utils.debug_log_export import _redact_record
+
+        url = 'http://user:s3"cret@127.0.0.1:8000/v1'
+        assert _redact_record(url.encode()) == "http://<redacted>@127.0.0.1:8000/v1"
+        for address in ("http://host", "http://host:8000", url):
+            line = f"Client(url='{address}',api_key='front@remaining123')"
+            filtered = _run({"event": line})["event"]
+            assert 's3"cret' not in filtered
+            assert _redact_record(filtered.encode()).endswith(",api_key='<redacted>')")
+        nested = json.dumps({"event": '{"url":"http://host:8000","api_key":"front@remaining123"}'})
+        record = _redact_record(_run({"event": nested})["event"].encode())
+        assert json.loads(json.loads(record)["event"]) == {
+            "url": "http://host:8000",
+            "api_key": "<redacted>",
+        }
 
     def test_url_credential_scan_stays_linear_on_long_unbroken_text(self):
         import time
