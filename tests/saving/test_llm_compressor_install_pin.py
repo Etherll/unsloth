@@ -45,20 +45,28 @@ def test_spec_is_a_bounded_pin() -> None:
     assert ">=" in spec and "<" in spec, f"spec must have lower and upper bounds, got {spec!r}"
 
 
+def _releases():
+    for node in _module().body:
+        if isinstance(node, ast.Assign) and any(
+            isinstance(t, ast.Name) and t.id == "_LLM_COMPRESSOR_RELEASES" for t in node.targets
+        ):
+            return ast.literal_eval(node.value)
+    raise AssertionError("_LLM_COMPRESSOR_RELEASES must be defined at module scope")
+
+
 def test_ceiling_blocks_inflated_versions() -> None:
-    """Cap to the exact vetted patch: block an inflated 0.x, a new major, and any higher in-range patch."""
+    """Cap to the exact vetted releases: block an inflated 0.x, a new major, and any higher in-range patch."""
     from packaging.requirements import Requirement
 
-    spec = Requirement(_spec_value()).specifier
-    assert spec.contains("0.12.0"), "the current vetted release must resolve"
-    assert not spec.contains("0.999.0"), "an inflated 0.x must be blocked"
-    assert not spec.contains("1.0.0"), "a new major must not be auto-installed"
-    assert not spec.contains(
-        "0.12.1"
-    ), "a higher in-range patch must be blocked (cap to the vetted patch)"
-    assert not spec.contains(
-        "0.12.999"
-    ), "a crafted higher in-range patch (e.g. on a mirror) must be blocked"
+    whole = Requirement(_spec_value()).specifier
+    specs = [Requirement(spec).specifier for _, _, spec in _releases()]
+    for vetted in ("0.11.0", "0.13.0", "0.15.0", "0.16.0"):
+        assert whole.contains(vetted)
+        assert sum(spec.contains(vetted) for spec in specs) == 1, vetted
+    for blocked in ("0.999.0", "1.0.0", "0.16.1", "0.16.999"):
+        assert not whole.contains(blocked), blocked
+    for blocked in ("0.11.1", "0.12.999", "0.13.1", "0.15.999", "0.16.1", "0.999.0", "1.0.0"):
+        assert not any(spec.contains(blocked) for spec in specs), blocked
 
 
 def test_floor_stays_compatible_with_supported_torch() -> None:

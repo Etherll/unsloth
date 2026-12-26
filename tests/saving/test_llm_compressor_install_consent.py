@@ -40,7 +40,7 @@ def test_default_runs_the_pinned_install(pip_calls):
     with pytest.raises(RuntimeError, match = "installed but could not be imported"):
         save.install_llm_compressor()
     assert len(pip_calls) == 1
-    assert save._LLM_COMPRESSOR_SPEC in pip_calls[0]
+    assert (save._llm_compressor_spec()[0] or save._LLM_COMPRESSOR_SPEC) in pip_calls[0]
 
 
 def test_opt_out_raises_with_manual_command_and_never_installs(pip_calls):

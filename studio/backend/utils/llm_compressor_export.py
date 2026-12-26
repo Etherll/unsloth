@@ -21,7 +21,7 @@ from utils.utils import hf_env_offline
 
 
 # Keep in sync with unsloth/save.py _LLM_COMPRESSOR_SPEC; not imported to avoid torch.
-_LLM_COMPRESSOR_SPEC = "llmcompressor>=0.6.0,<=0.12.0"
+_LLM_COMPRESSOR_SPEC = "llmcompressor>=0.6.0,<=0.16.0"
 
 
 def _workspace_llmcompressor_ok(spec: str) -> bool:

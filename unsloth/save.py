@@ -2572,33 +2572,90 @@ def install_python_non_blocking(packages = []):
     return run_installer
 
 
-# Cap the first-use auto-install at the exact vetted patch, so no inflated "0.999.0" or in-range "0.12.999" from a mirror is pulled. Floor 0.6.0 keeps torch>=2.4 resolvable (0.7+ need torch>=2.7).
-_LLM_COMPRESSOR_SPEC = "llmcompressor>=0.6.0,<=0.12.0"
+# The llm-compressor releases Unsloth has checked. The first-use install takes the one below for the active transformers, so no inflated "0.999.0" or in-range "0.12.999" from a mirror is pulled. Floor 0.6.0 keeps torch>=2.4 resolvable (0.7+ need torch>=2.7).
+_LLM_COMPRESSOR_SPEC = "llmcompressor>=0.6.0,<=0.16.0"
 
-# Highest transformers llm-compressor 0.10.x/0.12.x runs against (it pins <=4.57.6). It imports TORCH_INIT_FUNCTIONS, removed in transformers 5.x, so a newer-transformers model dies with a cryptic ImportError AFTER the expensive merge. Bump with llm-compressor.
-_LLM_COMPRESSOR_MAX_TRANSFORMERS = "4.57.6"
+# (lowest transformers, highest transformers, llm-compressor): each release pins the transformers it runs with, and one with other pins fails on import or in the middle of the export. Extend together with _LLM_COMPRESSOR_SPEC.
+_LLM_COMPRESSOR_RELEASES = (
+    ("4.0.0", "4.57.6", "llmcompressor>=0.6.0,<=0.11.0"),
+    ("5.9.0", "5.14.1", "llmcompressor==0.13.0"),
+    ("5.15.0", "5.21.0", "llmcompressor==0.15.0"),
+    ("5.24.0", "5.27.1", "llmcompressor==0.16.0"),
+)
+
+# What saves the same model without llm-compressor, for the messages that refuse an export.
+_WITHOUT_LLM_COMPRESSOR = (
+    'This works here instead: model.save_pretrained_merged("model", tokenizer, save_method = "merged_16bit"), '
+    'the same call with save_method = "torchao_fp8" for FP8, or '
+    'model.save_pretrained_gguf("model", tokenizer, quantization_method = "q8_0").'
+)
 
 
-def _transformers_exceeds_llm_compressor_ceiling(transformers_version = None):
-    """(exceeds, active_version) comparing the active transformers to the llm-compressor ceiling. `exceeds` is True only when both versions parse and the active one is strictly newer; any parse failure returns False (fail open) so a real attempt still surfaces the underlying error."""
+def _llm_compressor_spec(transformers_version = None):
+    """(pip requirement of the llm-compressor for the active transformers or None, transformers version). A version that does not parse gets the whole range, so that a real attempt still shows the underlying error."""
     if transformers_version is None:
         try:
             import transformers as _tf
             transformers_version = _tf.__version__
         except Exception:
-            return False, "unknown"
+            return _LLM_COMPRESSOR_SPEC, "unknown"
+    transformers_version = str(transformers_version)
     try:
         from packaging.version import parse as _parse
 
         # Drop any local build suffix ("4.57.6+abc") so it does not skew the comparison.
-        active = _parse(str(transformers_version).split("+", 1)[0])
-        ceiling = _parse(_LLM_COMPRESSOR_MAX_TRANSFORMERS)
-        return active > ceiling, str(transformers_version)
+        active = _parse(transformers_version.split("+", 1)[0])
+        for low, high, spec in _LLM_COMPRESSOR_RELEASES:
+            if _parse(low) <= active <= _parse(high):
+                return spec, transformers_version
     except Exception:
-        return False, str(transformers_version)
+        return _LLM_COMPRESSOR_SPEC, transformers_version
+    return None, transformers_version
 
 
-# A caller (Unsloth Studio) can point this at an llm-compressor-main shadow (transformers>=5.9 over the existing torch); the subprocess then uses it and the ceiling check is bypassed.
+def _transformers_exceeds_llm_compressor_ceiling(transformers_version = None):
+    """(True if no llm-compressor release runs with the active transformers, its version)."""
+    spec, version = _llm_compressor_spec(transformers_version)
+    return spec is None, version
+
+
+def _llm_compressor_refusal():
+    """Why no llm-compressor can run under the active transformers, or None if one can."""
+    exceeds, version = _transformers_exceeds_llm_compressor_ceiling()
+    if not exceeds:
+        return None
+    ranges = ", ".join(f"{low} to {high}" for low, high, _ in _LLM_COMPRESSOR_RELEASES)
+    return (
+        f"FP8/FP4 compressed-tensors export needs llm-compressor, which runs with transformers {ranges}, "
+        f"not with your {version}. {_WITHOUT_LLM_COMPRESSOR}"
+    )
+
+
+def _llm_compressor_misfit():
+    """Why the installed llm-compressor cannot run under the active transformers 5, or None. Read from its own pins."""
+    try:
+        import importlib.metadata as _metadata
+        import transformers as _tf
+        from packaging.requirements import Requirement
+        from packaging.version import parse as _parse
+
+        active = _parse(_tf.__version__.split("+", 1)[0])
+        if active.major < 5:
+            return None
+        for line in _metadata.requires("llmcompressor") or ():
+            pin = Requirement(line)
+            if pin.name == "transformers" and not pin.specifier.contains(active, prereleases = True):
+                return (
+                    f"Unsloth: the installed llm-compressor {_metadata.version('llmcompressor')} needs "
+                    f"transformers {pin.specifier}, not your {active}. Install the one for it with:\n"
+                    f"    {llm_compressor_manual_install_command()}\n{_WITHOUT_LLM_COMPRESSOR}"
+                )
+    except Exception:
+        pass
+    return None
+
+
+# A caller (Unsloth Studio) can point this at an llm-compressor-main shadow (transformers>=5.9 over the existing torch); the subprocess then uses it and the version checks are bypassed.
 _COMPRESSED_QUANTIZE_PYTHONPATH_ENV = "UNSLOTH_COMPRESSED_QUANTIZE_PYTHONPATH"
 
 
@@ -2610,9 +2667,11 @@ def _compressed_quantize_pythonpath():
 
 def llm_compressor_manual_install_command() -> str:
     import importlib.util
+
+    spec = _llm_compressor_spec()[0] or _LLM_COMPRESSOR_SPEC
     if importlib.util.find_spec("pip") is not None:
-        return f"{sys.executable} -m pip install '{_LLM_COMPRESSOR_SPEC}'"
-    return f"uv pip install --python {sys.executable} '{_LLM_COMPRESSOR_SPEC}'"
+        return f"{sys.executable} -m pip install '{spec}'"
+    return f"uv pip install --python {sys.executable} '{spec}'"
 
 
 def _llm_compressor_missing_error(*, autoinstall_disabled: bool) -> str:
@@ -2632,14 +2691,14 @@ def _llm_compressor_missing_error(*, autoinstall_disabled: bool) -> str:
             "\nOr drop install_missing_dependencies=False to let Unsloth install the pinned "
             "package into this interpreter."
         )
-    return message
+    return f"{message}\n{_WITHOUT_LLM_COMPRESSOR}"
 
 
 def _llm_compressor_imports_in_subprocess():
     """True only if a fresh interpreter, launched like the export's quantize runner, imports an llm-compressor inside _LLM_COMPRESSOR_SPEC."""
-    # sys.path[0] as `python _compressed_quantize.py` sets it; the caller's cwd is kept so relative PYTHONPATH entries resolve the same way.
+    # As _compressed_quantize.py, which takes its own folder off sys.path; the caller's cwd is kept so relative PYTHONPATH entries resolve the same way.
     probe = (
-        f"import sys; sys.path[0] = {os.path.dirname(os.path.abspath(__file__))!r}\n"
+        "import sys; sys.path[:1] = [] if sys.path[0] == '' else sys.path[:1]\n"
         "import llmcompressor\n"
         "from llmcompressor import oneshot\n"
         "from llmcompressor.modifiers.quantization import QuantizationModifier\n"
@@ -2692,6 +2751,9 @@ def _put_pillow_back(before, installer):
 
 def install_llm_compressor(install_missing_dependencies: bool = True):
     """Import llm-compressor for FP8/FP4 export, installing a version-pinned copy on first use (pinning the current torch + transformers so pip does not upgrade them). install_missing_dependencies=False or UNSLOTH_DISABLE_LLM_COMPRESSOR_AUTOINSTALL=1 forbids the install and raises with the manual install command instead. Returns (oneshot, QuantizationModifier)."""
+    misfit = _llm_compressor_misfit()
+    if misfit:
+        raise RuntimeError(misfit)
     try:
         from llmcompressor import oneshot
         from llmcompressor.modifiers.quantization import QuantizationModifier
@@ -2709,9 +2771,10 @@ def install_llm_compressor(install_missing_dependencies: bool = True):
     if autoinstall_disabled or not install_missing_dependencies:
         raise RuntimeError(_llm_compressor_missing_error(autoinstall_disabled = autoinstall_disabled))
 
+    spec = _llm_compressor_spec()[0] or _LLM_COMPRESSOR_SPEC
     print(
         "Unsloth: Installing llm-compressor for FP8/FP4 export "
-        f"({_LLM_COMPRESSOR_SPEC}; pinning your torch + transformers so they are not upgraded). "
+        f"({spec}; pinning your torch + transformers so they are not upgraded). "
         "This can take a few minutes..."
     )
     import importlib
@@ -2739,10 +2802,10 @@ def install_llm_compressor(install_missing_dependencies: bool = True):
     else:
         raise RuntimeError(
             "Unsloth: cannot install llm-compressor because this environment has neither pip nor "
-            f"uv. Install it manually with:\n    uv pip install --python {sys.executable} '{_LLM_COMPRESSOR_SPEC}'\n"
+            f"uv. Install it manually with:\n    uv pip install --python {sys.executable} '{spec}'\n"
             "(pin torch and transformers to your current versions to avoid upgrading them)."
         )
-    cmd = [*installer, _LLM_COMPRESSOR_SPEC]
+    cmd = [*installer, spec]
     pillow = _pillow_version()
     cpath = None
     if constraints:
@@ -2755,10 +2818,10 @@ def install_llm_compressor(install_missing_dependencies: bool = True):
     except subprocess.CalledProcessError as e:
         raise RuntimeError(
             "Unsloth: Failed to install llm-compressor. Install it manually with:\n"
-            f"    uv pip install --python {sys.executable} '{_LLM_COMPRESSOR_SPEC}'\n"
-            f"or, if pip is available:\n    {sys.executable} -m pip install '{_LLM_COMPRESSOR_SPEC}'\n"
+            f"    uv pip install --python {sys.executable} '{spec}'\n"
+            f"or, if pip is available:\n    {sys.executable} -m pip install '{spec}'\n"
             "(pin torch and transformers to your current versions to avoid upgrading them).\n"
-            f"Underlying error: {e}"
+            f"Underlying error: {e}\n{_WITHOUT_LLM_COMPRESSOR}"
         )
     finally:
         if cpath is not None:
@@ -11092,15 +11155,10 @@ def _unsloth_save_compressed_tensors(
     # Prepare the quantization runtime BEFORE merging, so an unusable config fails fast instead of writing a full 16bit checkpoint first. Under the llm-compressor-main shadow the subprocess validates itself, so the workspace install / ceiling / scheme checks are skipped.
     _shadow_pythonpath = _compressed_quantize_pythonpath()
     if _shadow_pythonpath is None:
+        refusal = _llm_compressor_refusal()
+        if refusal:
+            raise RuntimeError(f"Unsloth: {refusal}")
         install_llm_compressor(install_missing_dependencies = install_missing_dependencies)
-        # llm-compressor cannot run under a newer transformers than its ceiling: the subprocess dies on a cryptic TORCH_INIT_FUNCTIONS ImportError only AFTER the costly merge.
-        _exceeds, _tf_ver = _transformers_exceeds_llm_compressor_ceiling()
-        if _exceeds:
-            raise RuntimeError(
-                f"Unsloth: FP8/FP4 compressed-tensors export is not available for this model. It runs "
-                f"under transformers {_tf_ver}, but llm-compressor supports transformers "
-                f"<= {_LLM_COMPRESSOR_MAX_TRANSFORMERS}. Export to GGUF or 16-bit instead."
-            )
         if not _scheme_is_available(scheme):
             try:
                 import transformers as _tf

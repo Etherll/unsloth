@@ -2408,15 +2408,14 @@ class ExportBackend:
                     # Consent for the shadow does not cover installing into this interpreter instead.
                     if _shadow_offered:
                         install_missing_dependencies = False
-                    # The workspace 0.10.x cannot exceed its transformers ceiling, so fail fast for sidecar models.
+                    # Released llm-compressors run with certain transformers only, so fail fast for the others.
                     os.environ.pop(_us._COMPRESSED_QUANTIZE_PYTHONPATH_ENV, None)
                     _exceeds, _tf_ver = _us._transformers_exceeds_llm_compressor_ceiling()
                     if _exceeds:
                         return (
                             False,
                             "FP8/FP4 compressed-tensors export is not available for this model: it "
-                            f"runs under transformers {_tf_ver}, but the installed llm-compressor "
-                            f"supports transformers <= {_us._LLM_COMPRESSOR_MAX_TRANSFORMERS} and the "
+                            f"runs under transformers {_tf_ver}, which no released llm-compressor supports, and the "
                             "llm-compressor-main runtime is not set up (install not approved, "
                             "offline, UNSLOTH_DISABLE_LLMCOMPRESSOR_MAIN, or provisioning failed). "
                             "Approve the install, or export to GGUF or 16-bit instead.",
