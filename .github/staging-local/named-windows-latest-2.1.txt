@@ -1,0 +1,3 @@
+tests/test_cache_inventory.py
+tests/test_cache_inventory_walk.py
+tests/test_api_cache_routes.py
