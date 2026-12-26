@@ -1,0 +1,9 @@
+tests/test_windows_apu_lazy_table.py
+tests/test_load_mode_fit_matrix.py
+tests/test_model_memory_settings.py
+tests/test_oversized_load_drops_mlock.py
+tests/test_host_oversized_drops_mlock.py
+tests/test_vulkan_igpu_split.py
+tests/test_windows_host_commit_precheck.py
+tests/test_llama_cpp_placement.py
+tests/test_prompt_cache_sized_to_context.py
