@@ -9,6 +9,8 @@ import re
 import stat
 import sys
 import tempfile
+import time
+from urllib.parse import urlsplit
 
 _DECODERS = {
     "datasets.features.image": "Image",
@@ -19,6 +21,10 @@ _DECODERS = {
 }
 _ARROW = "datasets.packaged_modules.arrow.arrow"
 _EXTRACT = "datasets.utils.extract"
+_AUDIO_LOADERS = "transformers.audio_utils"
+_AUDIO_TIMEOUT_S = 30
+_AUDIO_ATTEMPTS = 5
+_GUARDED_MODULES = (*_DECODERS, _ARROW, _EXTRACT, _AUDIO_LOADERS)
 _SOURCE_SUFFIX = ".unsloth-source"
 _SOURCE_MAX_BYTES = 16384
 _MARK = "_unsloth_dataset_media_guard"
@@ -258,6 +264,65 @@ def _decode_guard(decode_example):
     return guarded
 
 
+def _cut_off(body, headers) -> bool:
+    sent = {name.lower(): value.strip() for name, value in headers}
+    length = sent.get("content-length", "")
+    return "content-encoding" not in sent and length.isdecimal() and len(body) < int(length)
+
+
+def _fetch_audio(url: str) -> bytes:
+    """Public addresses only, IP pinned, redirects re-checked, size capped."""
+    from core.inference.tools import _fetch_url_raw
+    from utils.datasets.remote_images import guard_url
+    from utils.media_playlist import refuse_playlist
+    from utils.upload_limits import AUDIO_INPUT_MAX_BYTES
+
+    for attempt in range(_AUDIO_ATTEMPTS):
+        if attempt:
+            time.sleep(2 ** (attempt - 1))
+        meta = {}
+        error, body, _ = _fetch_url_raw(
+            guard_url(url),
+            timeout = _AUDIO_TIMEOUT_S,
+            extra_headers = {"Accept": "*/*"},
+            raw_bytes_max = AUDIO_INPUT_MAX_BYTES,
+            meta_out = meta,
+        )
+        if error is None and _cut_off(body, meta.get("headers", ())):
+            error = "Failed to fetch URL: the download ended early"
+        if error is None:
+            refuse_playlist(body)
+            return body
+        if not error.startswith("Failed to"):  # refused or too large
+            break
+    raise OSError(f"Could not download audio {url}: {error}")
+
+
+def _audio_guard(load):
+    """The loader would download a web link itself, with no address check."""
+
+    @functools.wraps(load)
+    def guarded(audio, *args, **kwargs):
+        link = isinstance(audio, str) and audio.startswith(("http://", "https://"))
+        if not link or _is_owner():
+            return load(audio, *args, **kwargs)
+        body = _fetch_audio(audio)
+        # transformers names a format it cannot decode by the extension.
+        extension = re.search(r"\.\w{1,5}\Z", urlsplit(audio).path, re.ASCII)
+        fd, path = tempfile.mkstemp(extension.group() if extension else "", "unsloth-audio-")
+        try:
+            with os.fdopen(fd, "wb") as f:
+                f.write(body)
+            return load(path, *args, **kwargs)
+        finally:
+            try:
+                os.unlink(path)
+            except OSError:  # Windows: a decoder that failed can still hold it
+                pass
+
+    return guarded
+
+
 def _validated_cast(cast_table):
     @functools.wraps(cast_table)
     def guarded(self, pa_table, *args, **kwargs):
@@ -295,6 +360,10 @@ def _patch(module) -> None:
         if owner is not None:
             _patch_attribute(owner, "_cast_table", _validated_cast)
         return
+    if module.__name__ == _AUDIO_LOADERS:
+        for name in ("load_audio", "load_audio_as"):
+            _patch_attribute(module, name, _audio_guard)
+        return
     owner = getattr(module, _DECODERS[module.__name__], None)
     if owner is not None:
         _patch_attribute(owner, "decode_example", _decode_guard)
@@ -319,7 +388,7 @@ class _Finder(importlib.abc.MetaPathFinder):
         path,
         target = None,
     ):
-        if name not in _DECODERS and name not in (_ARROW, _EXTRACT):
+        if name not in _GUARDED_MODULES:
             return None
         sys.meta_path.remove(self)
         try:
@@ -333,7 +402,7 @@ class _Finder(importlib.abc.MetaPathFinder):
 
 
 def install() -> None:
-    for name in (*_DECODERS, _ARROW, _EXTRACT):
+    for name in _GUARDED_MODULES:
         if name in sys.modules:
             _patch(sys.modules[name])
     if not any(isinstance(finder, _Finder) for finder in sys.meta_path):
