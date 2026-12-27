@@ -189,6 +189,57 @@ def test_a_cached_pipeline_resolves_to_its_snapshot_directory(catalog, tmp_path)
     assert pick.gguf_filename is None and pick.model_kind is None
 
 
+@pytest.mark.parametrize(
+    "base,mirror,owner",
+    [
+        ("black-forest-labs/FLUX.2-klein-4B", "unsloth/FLUX.2-klein-4B", arb.DIFFUSION),
+        ("Tongyi-MAI/Z-Image", "unsloth/Z-Image-GGUF", arb.DIFFUSION),
+        ("Wan-AI/Wan2.2-TI2V-5B-Diffusers", "unsloth/Wan2.2-TI2V-5B-FP8", arb.VIDEO),
+        ("MiniMaxAI/MiniMax-H3", "unsloth/MiniMax-H3", arb.VIDEO),
+    ],
+)
+def test_vendor_id_switches_to_a_cached_pipeline_mirror(
+    catalog, tmp_path, enabled, loads, monkeypatch, base, mirror, owner
+):
+    task = mas.IMAGE_TASK if owner == arb.DIFFUSION else mas.VIDEO_TASK
+    manifest = "modular_model_index.json" if "MiniMax" in base else "model_index.json"
+    repo, snapshot = _hf_cache_repo(tmp_path, mirror, files = [manifest])
+    (snapshot / manifest).write_text("{}")
+    catalog.append(_info(mirror, repo, task = task, source = "hf_cache"))
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_NO_MIRROR", "1")
+    assert mas.resolve_local_media_model(base, task = task) is None
+    monkeypatch.delenv("UNSLOTH_DIFFUSION_NO_MIRROR")
+    _switch(base.upper(), owner = owner)
+    _switch(base, owner = owner)
+    assert loads == [(owner, mas.MediaModelPick(mirror, str(snapshot)))]
+    assert mas.available_media_model_ids(task) == [mirror]
+
+    direct = tmp_path / "direct"
+    direct.mkdir()
+    (direct / manifest).write_text("{}")
+    catalog.append(_info(base, direct, task = task))
+    mas.invalidate_index()
+    assert mas.resolve_local_media_model(base, task = task).model_path == str(direct)
+
+
+def test_vendor_id_requires_the_mirrors_own_pipeline(catalog, tmp_path, monkeypatch):
+    base, mirror = "Tongyi-MAI/Z-Image", "unsloth/Z-Image-GGUF"
+    task = mas.IMAGE_TASK
+    monkeypatch.delenv("UNSLOTH_DIFFUSION_NO_MIRROR", raising = False)
+    catalog.append(_info(mirror, tmp_path, task = task))
+    for filename in ("model.safetensors", "z-image-Q4_K_M.gguf", "model_index.json"):
+        (tmp_path / filename).write_bytes(b"{}")
+        mas.invalidate_index()
+        assert mas.resolve_local_media_model(mirror, task = task) is not None
+        assert mas.resolve_local_media_model(base, task = task) is None
+    (tmp_path / "z-image-Q4_K_M.gguf").unlink()
+    mas.invalidate_index()
+    assert mas.resolve_local_media_model(base, task = task) is not None
+    catalog[:] = [_info("other/model", tmp_path, task = task, display_name = mirror)]
+    mas.invalidate_index()
+    assert mas.resolve_local_media_model(base, task = task) is None
+
+
 def test_a_standalone_gguf_resolves_to_its_directory(catalog, tmp_path):
     weights = tmp_path / "z-image-Q4_K_M.gguf"
     weights.write_bytes(b"\0")
