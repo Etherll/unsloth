@@ -20,6 +20,7 @@ assert.ok(inputStart >= 0 && inputEnd > inputStart);
 const code = ts.transpileModule(
   `return function render(props) {
   const referenceThreadId = props.threadId;
+  const settingsBlocked = props.inactive === true;
   const threadListItemId = props.runtimeId;
   const composerIdentity = props.runtimeId;
   const requestedThread = props.requested ?? props.runtimeId;
@@ -28,6 +29,7 @@ const code = ts.transpileModule(
   const composerAttachmentSignature = props.attachments.map(a => a.id).join(',');
   const useChatRuntimeStore = select => select({incognito: props.incognito});
   const useInDetachedChat = () => props.sideChat === true;
+  const useInSplitPane = () => props.split === true;
   const useChatPreferencesStore = select => select({shareComposerDraft: props.share});
   const NewChatDraftIdContext = null;
   const NewChatNonceContext = null;
@@ -48,12 +50,16 @@ type Props = {
   nonce: string | undefined;
   incognito: boolean;
   sideChat?: boolean;
+  split?: boolean;
+  inactive?: boolean;
   share: boolean;
   temporaryThread?: boolean;
   text: string;
   attachments: Attachment[];
 };
 type Effect = { deps: unknown[]; cleanup?: () => void };
+
+const pasteOwners = new WeakMap<object, string>();
 
 async function harness(
   initial: Partial<Props> = {},
@@ -123,6 +129,7 @@ async function harness(
   const deps = {
     ...drafts,
     ...guards,
+    pasteOwners,
     isTextReplacement: () => false,
     isDeliberateWrite: () => false,
     isCompositionWrite: () => false,
@@ -291,6 +298,33 @@ test("a draft edited in Compare drops the send held for this one", async (t) => 
   assert.equal(h.heldSendDrops(), 1);
 });
 
+test("a cached composer cannot restore a paste removed in split view", async (t) => {
+  const id = { threadId: "B", runtimeId: "B", remoteId: "B", nonce: undefined };
+  const first = await harness(id);
+  await first.paste("removed");
+  first.close();
+  const fresh = { id: "new", file: { paste: "just pasted" } };
+  const next = await harness({ ...id, attachments: [...first.props.attachments, fresh] });
+  t.after(next.close);
+  assert.deepEqual(next.props.attachments, [fresh]);
+});
+
+test("refocusing a shared draft drops sent pastes and restores new ones once", async () => {
+  const h = await harness({ share: true });
+  await h.paste("first paste");
+  await h.paste("first paste");
+  await h.update({ inactive: true });
+  const key = h.drafts.composerPasteDraftKey("other", true);
+  h.drafts.writePasteDraft(key, ["first paste", "new paste"]);
+  await h.update({ inactive: false });
+  assert.deepEqual(h.props.attachments.map(({ file }) => file.paste), ["first paste", "new paste"]);
+  await h.update({ inactive: true });
+  h.drafts.writePasteDraft(key, []);
+  await h.update({ inactive: false });
+  assert.deepEqual(h.props.attachments, []);
+  h.close();
+});
+
 test("enabling sharing in New chat adopts text and pastes before the debounce", async (t) => {
   const h = await harness();
   t.after(h.close);
@@ -352,6 +386,18 @@ test("unsaved New chat navigation retains the common new-chat slot", async (t) =
   await h.update({ nonce: "nonce-2" });
   assert.equal(h.props.text, "old new chat");
   assert.equal(h.props.attachments[0]?.file.paste, "old paste");
+});
+
+test("a saved split keeps its draft when the main chat becomes temporary", async (t) => {
+  const h = await harness({ threadId: "B", remoteId: "B", split: true });
+  t.after(h.close);
+  await h.type("unsent");
+  await h.paste("attachment");
+  await h.update({ incognito: true });
+  assert.equal(h.props.text, "unsent");
+  await h.update({ incognito: false });
+  assert.equal(h.props.text, "unsent");
+  assert.equal(h.props.attachments[0]?.file.paste, "attachment");
 });
 
 test("a temporary chat never promotes its draft into a saved chat", async (t) => {
