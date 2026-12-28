@@ -26,6 +26,7 @@ import {
   type PendingAttachment,
   type ThreadHistoryAdapter,
   type ThreadMessage,
+  type ThreadRuntime,
   type unstable_RemoteThreadListAdapter,
   useAui,
   useAuiEvent,
@@ -48,6 +49,7 @@ import {
 } from "react";
 import { toast } from "sonner";
 import { characterModelAnswers } from "@/features/characters/answering-model";
+import { chatKeyOfThread, useBrowserStore } from "@/features/browser/store";
 import { useBrowserAgentStore } from "@/features/browser/agent/agent-store";
 import { browserAgentToolsForTurn } from "@/features/browser/agent/tools";
 import { StudioDictationAdapter } from "./adapters/studio-dictation-adapter";
@@ -171,6 +173,7 @@ import {
   commitHeldThreadScopedEditsToTheirThread,
   forgetUnsentTemporaryChat,
   ownsUnsentTemporaryChat,
+  promoteParkedDraft,
   threadScopedSettingsSnapshot,
   releaseHeldThreadScopedEdits,
   saveTemporaryChatSettings,
@@ -255,6 +258,7 @@ import {
   compactionAnchorToolCallId,
   mergeContextTruncation,
 } from "./utils/context-truncation";
+import { queueThreads, retainSavedDraft, useChatSplitStore } from "./stores/chat-split-store";
 import { registerLiveThreadView } from "./utils/live-thread-head";
 import {
   cancelReplyFinishedNotification,
@@ -284,6 +288,7 @@ import {
   branchContextUsage,
   contextUsageMarkers,
   estimateBranch,
+  revisionOf,
   revisionTotal,
   sameContextUsage,
   threadBranchRecords,
@@ -343,7 +348,9 @@ import {
   isPreStreamRunReservationCancelled,
   preStreamRunThreadIdsForRuntime,
   releasePreStreamRunReservation,
+  reservePreStreamRun,
 } from "./utils/pre-stream-run-reservation";
+import { consumeQueuedChatRunSettings } from "./utils/queued-chat-run-settings";
 import {
   notifyPromptQueueRunFailed,
   requestTemporaryPromptQueueStop,
@@ -387,6 +394,20 @@ function matchesAccept(file: { name: string; type: string }, accept: string): bo
 
 const UNSUPPORTED_ATTACHMENT_HINT =
   "Attach images, audio, video, PDFs, Office and OpenDocument files, e-books, email, or text and code files.";
+
+function attachmentRunState(threadId?: string | null) {
+  const state = useChatRuntimeStore.getState();
+  if (!threadId) return state;
+  const queued = consumeQueuedChatRunSettings(threadId);
+  const savedPane = useChatSplitStore.getState().split?.threadId === threadId;
+  if (!queued && !savedPane) return state;
+  return {
+    ...state,
+    ...queued,
+    activeThreadId: threadId,
+    incognito: savedPane ? isThreadIncognito(threadId) : state.incognito,
+  };
+}
 
 class PreStreamAwareAttachmentAdapter implements AttachmentAdapter {
   private readonly delegate: AttachmentAdapter;
@@ -453,7 +474,8 @@ class PreStreamAwareAttachmentAdapter implements AttachmentAdapter {
   async send(attachment: PendingAttachment): Promise<CompleteAttachment> {
     const threadIds = this.getThreadIds();
     const reservationToken = findPreStreamRunReservation(threadIds);
-    const incognito = this.alwaysTemporary || useChatRuntimeStore.getState().incognito;
+    const state = attachmentRunState(threadIds[0]);
+    const incognito = this.alwaysTemporary || state.incognito;
     const epoch = getAuthSessionEpoch();
     try {
       return await withAttachmentOriginal(
@@ -461,7 +483,7 @@ class PreStreamAwareAttachmentAdapter implements AttachmentAdapter {
         await this.delegate.send(attachment),
         incognito,
         epoch,
-        pythonToolRunsInStudio(),
+        pythonToolRunsInStudio(state),
       );
     } catch (error) {
       toast.error(translate("chatComposer.toast.prepareAttachmentsFailed"), {
@@ -507,6 +529,10 @@ export async function mcpToolOnlyEnabled(state = useChatRuntimeStore.getState())
 
 class VisionImageAdapter implements AttachmentAdapter {
   accept = CHAT_IMAGE_ACCEPT;
+  private readonly threadId: () => string;
+  constructor(threadId: () => string) {
+    this.threadId = threadId;
+  }
   private readonly prepared = new Map<
     string,
     Promise<{ file: File; image: string } | null>
@@ -643,7 +669,7 @@ class VisionImageAdapter implements AttachmentAdapter {
       };
     }
     const { file, image } = result;
-    const current = await mcpToolOnlyEnabled();
+    const current = await mcpToolOnlyEnabled(attachmentRunState(this.threadId()));
     if (current !== isMcpToolOnly(attachment)) {
       const reason =
         current === null
@@ -685,6 +711,10 @@ type PdfText = { text: string; unread?: string };
 
 class PDFAttachmentAdapter implements AttachmentAdapter {
   accept = "application/pdf";
+  private readonly canOpen: () => boolean;
+  constructor(canOpen: () => boolean) {
+    this.canOpen = canOpen;
+  }
   private readonly texts: Readings<PdfText> = new Map();
 
   private async read(file: File, signal?: AbortSignal): Promise<PdfText> {
@@ -717,8 +747,9 @@ class PDFAttachmentAdapter implements AttachmentAdapter {
       toast.error(sizeError);
       throw new Error(sizeError);
     }
+    const canOpen = this.canOpen();
     yield* addWhileReading(file, this.texts, (signal) => this.read(file, signal), ({ text, unread }) => {
-      const refused = getPdfAttachmentTextError(file.name, text, pythonToolOpensAttachments());
+      const refused = getPdfAttachmentTextError(file.name, text, canOpen);
       if (!text) markToolOnlyFile(file);
       return {
         text,
@@ -732,7 +763,7 @@ class PDFAttachmentAdapter implements AttachmentAdapter {
     const reading = this.texts.get(attachment.id) ?? this.read(attachment.file);
     this.texts.delete(attachment.id);
     const { text } = await reading;
-    const error = getPdfAttachmentTextError(attachment.name, text, pythonToolOpensAttachments());
+    const error = getPdfAttachmentTextError(attachment.name, text, this.canOpen());
     if (error) throw new Error(error);
     return documentText(attachment, text ? `[PDF: ${attachment.name}]\n${text}` : toolOnlyPlaceholder(attachment.name));
   }
@@ -926,6 +957,10 @@ class ServerDocumentAttachmentAdapter implements AttachmentAdapter {
     OPEN_DOCUMENT_ATTACHMENT_EXTENSIONS,
     RTF_ATTACHMENT_EXTENSIONS,
   ].join(",");
+  private readonly canOpen: () => boolean;
+  constructor(canOpen: () => boolean) {
+    this.canOpen = canOpen;
+  }
   // null: no text to inline, so the python tool opens the file.
   private readonly texts = new Map<string, Promise<string | null>>();
 
@@ -934,6 +969,7 @@ class ServerDocumentAttachmentAdapter implements AttachmentAdapter {
   }
 
   private read(file: File): Promise<string | null> {
+    const canOpen = this.canOpen();
     const text = import("./server-document").then((m) => m.extractServerDocumentText(file));
     return text.catch((cause: unknown) => {
       // Only tool-only types keep originals over 50 MB; the python tool needs one.
@@ -942,7 +978,7 @@ class ServerDocumentAttachmentAdapter implements AttachmentAdapter {
         (isToolOnlyAttachmentName(file.name) ||
           (file.size <= MAX_OPEN_DOCUMENT_ARCHIVE_BYTES &&
             (isOpenDocumentAttachmentName(file.name) || isRtfAttachmentName(file.name)))) &&
-        pythonToolOpensAttachments()
+        canOpen
       ) {
         markToolOnlyFile(file);
         return null;
@@ -960,7 +996,7 @@ class ServerDocumentAttachmentAdapter implements AttachmentAdapter {
     this.texts.delete(attachment.id);
     const text = await pending;
     // Rechecked: no original is kept without python tool.
-    if (text === null && !pythonToolOpensAttachments()) {
+    if (text === null && !this.canOpen()) {
       throw new Error(`${attachment.name} has no text to read. Turn on Tools so the python tool can open it.`);
     }
     return documentText(
@@ -1128,15 +1164,13 @@ export function selectedToolsRunInStudio(
   });
 }
 
-function pythonToolOpensAttachments(): boolean {
-  return pythonToolRunsInStudio() && !useChatRuntimeStore.getState().incognito;
-}
-
 class ToolOnlyAttachmentAdapter implements AttachmentAdapter {
   accept = TOOL_ONLY_ATTACHMENT_EXTENSIONS;
   private readonly alwaysTemporary: boolean;
-  constructor(alwaysTemporary = false) {
+  private readonly threadId: () => string;
+  constructor(alwaysTemporary: boolean, threadId: () => string) {
     this.alwaysTemporary = alwaysTemporary;
+    this.threadId = threadId;
   }
   private readonly uploads = new Map<
     string,
@@ -1145,7 +1179,7 @@ class ToolOnlyAttachmentAdapter implements AttachmentAdapter {
   private readonly uploadedAt = new Map<string, number>();
 
   private get temporary(): boolean {
-    return this.alwaysTemporary || useChatRuntimeStore.getState().incognito;
+    return this.alwaysTemporary || attachmentRunState(this.threadId()).incognito;
   }
 
   private upload(file: File): Promise<ChatAttachmentOriginal | null> {
@@ -2542,12 +2576,23 @@ function createPersistedRunAdapter(
       const trackedRunStartThreadIds = runStartThreadIdsForMessages(
         options.messages,
       );
+      const runtime = useChatRuntimeStore.getState();
       const reservationThreadIds = preStreamRunThreadIdsForRuntime(
         [options.unstable_threadId, ...trackedRunStartThreadIds],
-        useChatRuntimeStore.getState().activeThreadId,
+        runtime.activeThreadId,
       );
-      const reservationToken =
-        findPreStreamRunReservation(reservationThreadIds);
+      let reservationToken = findPreStreamRunReservation(reservationThreadIds);
+      // Reload bypasses the composer. Keep focus until the adapter captures settings.
+      if (
+        !reservationToken &&
+        runtime.activeThreadId &&
+        reservationThreadIds.includes(runtime.activeThreadId) &&
+        useChatSplitStore.getState().split
+      ) {
+        reservationToken = reservePreStreamRun(reservationThreadIds, {
+          usesLocalModel: !isExternalModelId(runtime.params.checkpoint),
+        });
+      }
       if (reservationToken) {
         claimPreStreamRunReservation(reservationToken);
       }
@@ -2651,6 +2696,10 @@ function useStudioRuntimeAdapters(
         return false;
       }
     };
+    const editingReply = () => {
+      const id = useChatRuntimeStore.getState().editingMessageId;
+      return id && aui.thread().getState().messages.some((message) => message.id === id) ? id : null;
+    };
     const recoverCurrentThread = (): Promise<boolean> | undefined => {
       const remoteId = aui.threadListItem().getState().remoteId;
       if (!remoteId || !ownsVisibleThread()) return;
@@ -2687,7 +2736,7 @@ function useStudioRuntimeAdapters(
               if (
                 runningAtRead || state.isRunning ||
                 state.messages.some((message) => message.composer?.isEditing) ||
-                useChatRuntimeStore.getState().editingMessageId != null ||
+                editingReply() !== null ||
                 current.length !== parentsAtRead.size ||
                 current.some(({ message, parentId }) =>
                   parentsAtRead.get(message.id) !== parentId ||
@@ -2696,8 +2745,7 @@ function useStudioRuntimeAdapters(
               ) return false;
             }
             const applied = reconcileOrdinarySavedMessagesInView(aui, remoteId, messages, {
-              editingMessageId:
-                useChatRuntimeStore.getState().editingMessageId ?? null,
+              editingMessageId: editingReply(),
               toThreadMessage,
               idsAtRead: parentsAtRead && new Set(parentsAtRead.keys()),
               ...(backendMessages && parentsAtRead && {
@@ -2758,10 +2806,8 @@ function useStudioRuntimeAdapters(
       threadId: () => aui.threadListItem().getState().remoteId ?? null,
       isIdle: () => {
         if (!ownsVisibleThread()) return false;
-        if (useChatRuntimeStore.getState().editingMessageId != null) {
-          return false;
-        }
         try {
+          if (editingReply() !== null) return false;
           const state = aui.thread().getState();
           return (
             !state.isRunning &&
@@ -3315,22 +3361,30 @@ function useStudioRuntimeAdapters(
 
   const dictation = useMemo(() => new StudioDictationAdapter(), []);
   const temporaryEnds = useTemporaryEnds(aui);
+  const owningThreadId = useCallback(() => {
+    const item = aui.threadListItem().getState();
+    return item.remoteId ?? item.id;
+  }, [aui]);
   const speech = useMemo(
     () =>
       StudioSpeechSynthesisAdapter.isSupported()
-        ? trackedSpeechAdapter(new StudioSpeechSynthesisAdapter())
+        ? trackedSpeechAdapter(new StudioSpeechSynthesisAdapter(owningThreadId))
         : undefined,
-    [],
+    [owningThreadId],
   );
   const attachments = useMemo(() => {
-    const server = new ServerDocumentAttachmentAdapter();
+    const canOpen = () => {
+      const state = attachmentRunState(owningThreadId());
+      return !detached && !state.incognito && pythonToolRunsInStudio(state);
+    };
+    const server = new ServerDocumentAttachmentAdapter(canOpen);
     const text = new TextAttachmentAdapter();
     const largeFallback = (browser: AttachmentAdapter) =>
       new LargeDocumentFallbackAdapter(browser, server);
     return new DraftScopedAttachmentAdapter(
       new PreStreamAwareAttachmentAdapter(
         new CompositeAttachmentAdapter([
-          new VisionImageAdapter(),
+          new VisionImageAdapter(owningThreadId),
           new AudioAttachmentAdapter(),
           // Before document adapters, or first match lets .mkv/.mov fall through.
           new VideoAttachmentAdapter(),
@@ -3339,10 +3393,10 @@ function useStudioRuntimeAdapters(
           new OfficeTemplateAdapter(text, server),
           text,
           new HtmlAttachmentAdapter(),
-          largeFallback(new PDFAttachmentAdapter()),
+          largeFallback(new PDFAttachmentAdapter(canOpen)),
           new DocxAttachmentAdapter(),
           largeFallback(new OfficeAttachmentAdapter()),
-          new ToolOnlyAttachmentAdapter(detached),
+          new ToolOnlyAttachmentAdapter(detached, owningThreadId),
         ]),
         () => {
           const state = aui.threadListItem().getState();
@@ -3379,7 +3433,7 @@ function useStudioRuntimeAdapters(
         };
       },
     );
-  }, [aui, newThreadSwitchStateRef, detached, temporaryEnds]);
+  }, [aui, owningThreadId, newThreadSwitchStateRef, detached, temporaryEnds]);
   const adapters = useMemo(
     () => ({ history, dictation, speech, attachments }),
     [history, dictation, speech, attachments],
@@ -3896,12 +3950,23 @@ function ActiveThreadSync({
   );
 
   useEffect(() => {
-    if (!enabled) {
-      return;
+    if (enabled && useChatRuntimeStore.getState().activeThreadId !== (mainThreadId ?? null)) {
+      setActiveThreadId(mainThreadId ?? null);
     }
-    setActiveThreadId(mainThreadId ?? null);
   }, [enabled, mainThreadId, setActiveThreadId]);
 
+  return null;
+}
+
+function PassiveDraft({ browserKey }: { browserKey?: string | null }): null {
+  const saved = useAuiState(({ threadListItem, threads }) =>
+    threadListItem.id === threads.mainThreadId ? threadListItem.remoteId : undefined,
+  );
+  useLayoutEffect(() => {
+    if (!saved || !retainSavedDraft(useChatRuntimeStore.getState().activeThreadId, saved)) return;
+    promoteParkedDraft(saved);
+    if (browserKey) useBrowserStore.getState().adoptChat(browserKey, chatKeyOfThread(saved));
+  }, [saved, browserKey]);
   return null;
 }
 
@@ -4518,15 +4583,23 @@ function ThreadContextUsageRecount({
   return null;
 }
 
-function CancelRegistrar(): ReactElement | null {
+const backgroundRuns = new Map<string, ThreadRuntime>();
+const splitThreads = new Map<string, ThreadRuntime>();
+
+function CancelRegistrar({ splitPane }: { splitPane: boolean }): ReactElement | null {
   const aui = useAui();
   const mainThreadId = useAuiState(({ threads }) => threads.mainThreadId);
   const remoteThreadId = useAuiState(
     ({ threadListItem }) => threadListItem.remoteId,
   );
 
+  const splitRunning = useChatSplitStore((s) =>
+    !splitPane && s.split?.threadId === (remoteThreadId ?? mainThreadId) && s.runtimeRunning,
+  );
+  const finishing = useRef(new Map<string, () => void>()).current;
+  const loading = useAuiState(({ thread }) => thread.isLoading);
   useEffect(() => {
-    if (!mainThreadId) return;
+    if (!mainThreadId || loading) return;
     const runtime = aui.threads().__internal_getAssistantRuntime?.();
     const threadIds = Array.from(
       new Set(
@@ -4545,10 +4618,84 @@ function CancelRegistrar(): ReactElement | null {
         }
       }
     };
-    for (const threadId of threadIds) {
-      useChatRuntimeStore.getState().registerThreadCancel(threadId, cancel);
+    const id = remoteThreadId ?? mainThreadId;
+    finishing.get(id)?.();
+    finishing.delete(id);
+    const local = runtime?.threads.getById(mainThreadId);
+    const register = () => {
+      if (local && remoteThreadId) queueThreads.set(remoteThreadId, local);
+      if (splitPane && local) splitThreads.set(id, local);
+      for (const threadId of threadIds) {
+        useChatRuntimeStore.getState().registerThreadCancel(threadId, cancel);
+      }
+    };
+    const source = (splitPane ? backgroundRuns : splitThreads).get(id);
+    let unsubscribeMirror: (() => void) | undefined;
+    if (source?.getState().isRunning && local) {
+      // Local live runs are excluded from backend history recovery.
+      queueThreads.set(id, source);
+      useChatSplitStore.setState({ mirroredThreadId: id });
+      const unregisterStop = registerRecoveredRunStop(id, () => source.cancelRun());
+      const releaseIfIdle = () => {
+        if (unsubscribeMirror && !source.getState().isRunning) {
+          unsubscribeMirror();
+          register();
+        }
+      };
+      let lastSourceHead: string | null | undefined;
+      let branched = false;
+      const mirror = () => {
+        const snapshot = source.export();
+        const selected = local.getState().messages.at(-1)?.id;
+        const keepBranch = lastSourceHead && selected && selected !== lastSourceHead;
+        if (keepBranch || branched) {
+          const positions = new Map(snapshot.messages.map(({ message }, i) => [message.id, i]));
+          for (const entry of local.export().messages) {
+            const index = positions.get(entry.message.id);
+            if (index === undefined) {
+              snapshot.messages.push(entry);
+            } else {
+              const original = snapshot.messages[index].message;
+              if (revisionOf(entry.message.metadata?.custom) <= revisionOf(original.metadata?.custom)) continue;
+              snapshot.messages[index] = entry;
+            }
+            branched = true;
+          }
+        }
+        lastSourceHead = snapshot.headId;
+        local.import(keepBranch ? { ...snapshot, headId: selected } : snapshot);
+        releaseIfIdle();
+      };
+      const unsubscribe = source.subscribe(mirror);
+      const unsubscribeLocal = local.subscribe(() => {
+        if (lastSourceHead && local.getState().messages.at(-1)?.id !== lastSourceHead) branched = true;
+      });
+      unsubscribeMirror = () => {
+        unsubscribe();
+        unsubscribeLocal();
+        if (queueThreads.get(id) === source) queueThreads.delete(id);
+        if (useChatSplitStore.getState().mirroredThreadId === id) useChatSplitStore.setState({ mirroredThreadId: null });
+        unregisterStop();
+        unsubscribeMirror = undefined;
+        // Main caches the imported running state. Finish that snapshot without reclaiming controls.
+        if (!splitPane && source.getState().isRunning) {
+          const stop = source.subscribe(() => {
+            if (source.getState().isRunning) return;
+            stop();
+            finishing.delete(id);
+            if (runtime?.threads.getState().threadIds.includes(mainThreadId)) mirror();
+          });
+          finishing.set(id, stop);
+        }
+      };
+      mirror();
+    } else {
+      register();
     }
     return () => {
+      if (unsubscribeMirror) return unsubscribeMirror();
+      if (queueThreads.get(id) === local) queueThreads.delete(id);
+      if (splitThreads.get(id) === local) splitThreads.delete(id);
       const store = useChatRuntimeStore.getState();
       let thread = null;
       for (const threadId of threadIds) {
@@ -4566,18 +4713,26 @@ function CancelRegistrar(): ReactElement | null {
         return;
       }
       // assistant-ui runs before preflight sets runningByThreadId: keep cancel handle.
+      if (!splitPane) {
+        for (const id of threadIds) backgroundRuns.set(id, thread);
+      }
       let unsubscribe = () => {};
       unsubscribe = thread.subscribe(() => {
         if (thread.getState().isRunning) {
           return;
         }
         for (const threadId of threadIds) {
+          if (backgroundRuns.get(threadId) === thread) backgroundRuns.delete(threadId);
           useChatRuntimeStore.getState().clearThreadCancel(threadId, cancel);
         }
         unsubscribe();
       });
     };
-  }, [aui, mainThreadId, remoteThreadId]);
+  }, [aui, finishing, loading, mainThreadId, remoteThreadId, splitPane, splitRunning]);
+  useEffect(() => () => {
+    for (const stop of finishing.values()) stop();
+    finishing.clear();
+  }, [finishing]);
 
   return null;
 }
@@ -4818,7 +4973,7 @@ export function useInComparePane(): boolean {
   return useContext(ComparePaneContext);
 }
 
-const DetachedChatContext = createContext(false);
+const ChatPaneContext = createContext<"main" | "side" | "split">("main");
 
 type SideChatBinding = {
   context: () => SideChatMessage[];
@@ -4827,11 +4982,16 @@ type SideChatBinding = {
 };
 
 export function useInDetachedChat(): boolean {
-  return useContext(DetachedChatContext);
+  return useContext(ChatPaneContext) === "side";
+}
+
+export function useInSplitPane(): boolean {
+  return useContext(ChatPaneContext) === "split";
 }
 
 export function useChatShortcutsActive(): boolean {
-  return useContext(ChatActiveContext) && !useContext(DetachedChatContext);
+  const detached = useInDetachedChat();
+  return useContext(ChatActiveContext) && !detached;
 }
 
 export function ChatRuntimeProvider({
@@ -4841,10 +5001,12 @@ export function ChatRuntimeProvider({
   projectId,
   initialThreadId,
   newThreadNonce,
+  draftBrowserKey,
   syncActiveThreadId = true,
   listThreads = true,
   backgrounded = false,
   detached = false,
+  splitPane = false,
   side,
   onInitialHistoryReady,
   onCompactionCountChange,
@@ -4855,10 +5017,12 @@ export function ChatRuntimeProvider({
   projectId?: string | null;
   initialThreadId?: string;
   newThreadNonce?: string;
+  draftBrowserKey?: string | null;
   syncActiveThreadId?: boolean;
   listThreads?: boolean;
   backgrounded?: boolean;
   detached?: boolean;
+  splitPane?: boolean;
   side?: SideChatBinding;
   onInitialHistoryReady?: () => void;
   onCompactionCountChange?: (threadId: string, count: number) => void;
@@ -4866,8 +5030,11 @@ export function ChatRuntimeProvider({
   const ownsActiveChat = modelType === "base" && !pairId && !backgrounded && !detached;
   const signalReady = useAppShellReadySignal();
   // Ref so memo never rebuilds the runtime; side chats never publish as active.
-  const backgroundedRef = useRef(backgrounded || detached);
-  backgroundedRef.current = backgrounded || detached;
+  const passive = backgrounded || detached || !syncActiveThreadId;
+  const active = useChatActive();
+  const ownsContext = ownsActiveChat && (splitPane ? active : syncActiveThreadId);
+  const backgroundedRef = useRef(passive);
+  backgroundedRef.current = passive;
   const newThreadSwitchStateRef = useRef<NewThreadSwitchState>({
     activeNonce: null,
     hasSwitched: false,
@@ -4923,25 +5090,33 @@ export function ChatRuntimeProvider({
       <ChatProjectScopeContext.Provider value={projectId ?? null}>
       <ToolPaneScopeContext.Provider value={detached ? SIDE_CHAT_TOOL_SCOPE : toolPaneScope(modelType, pairId)}>
         <ComparePaneContext.Provider value={Boolean(pairId) || detached}>
-        <DetachedChatContext.Provider value={detached}>
-        {detached ? null : <NewThreadIdRegistrar />}
-        <ActiveThreadSync enabled={ownsActiveChat && !newThreadNonce && !initialThreadId} />
-        {/* Compare clears activeThreadId; only this restores it for nonce chats. */}
-        <NonceThreadResumeRestore enabled={ownsActiveChat && !!newThreadNonce && !initialThreadId} />
-        {/* Not when detached: disabled, it writes defaults over open chat's settings. */}
-        {detached ? null : <ThreadScopedSettingsSync enabled={ownsActiveChat} />}
-        <ActiveBranchRegistrar enabled={ownsActiveChat} />
-        <ThreadContextUsageRecount enabled={ownsActiveChat} />
-        {onCompactionCountChange ? (
+        <ChatPaneContext.Provider value={detached ? "side" : splitPane ? "split" : "main"}>
+        {!splitPane && (
+          <>
+            {detached ? null : <NewThreadIdRegistrar />}
+            <ActiveThreadSync enabled={ownsActiveChat && syncActiveThreadId && !newThreadNonce && !initialThreadId} />
+            {ownsActiveChat && !syncActiveThreadId && !!newThreadNonce && !initialThreadId && <PassiveDraft browserKey={draftBrowserKey} />}
+            <NonceThreadResumeRestore enabled={ownsActiveChat && !!newThreadNonce && !initialThreadId} />
+            {/* Not when detached: disabled, it writes defaults over open chat's settings. */}
+            {detached ? null : <ThreadScopedSettingsSync enabled={ownsActiveChat} />}
+          </>
+        )}
+        {ownsContext && (
+          <>
+            <ActiveBranchRegistrar enabled={ownsActiveChat} />
+            <ThreadContextUsageRecount enabled={ownsActiveChat} />
+          </>
+        )}
+        {ownsContext && onCompactionCountChange ? (
           <CompactionCountRegistrar onCountChange={onCompactionCountChange} />
         ) : null}
         <ThreadBackendAutosave
           modelType={modelType}
           pairId={pairId}
-          backgrounded={backgrounded || detached}
+          backgrounded={passive}
           newThreadSwitchStateRef={newThreadSwitchStateRef}
         />
-        <CancelRegistrar />
+        <CancelRegistrar splitPane={splitPane} />
         <BranchHeadRecorder />
         {initialThreadId && (
           <ThreadAutoSwitch
@@ -4964,7 +5139,7 @@ export function ChatRuntimeProvider({
         <NewChatNonceContext.Provider value={initialThreadId ? null : newThreadNonce ?? null}>
           {children}
         </NewChatNonceContext.Provider>
-        </DetachedChatContext.Provider>
+        </ChatPaneContext.Provider>
         </ComparePaneContext.Provider>
       </ToolPaneScopeContext.Provider>
       </ChatProjectScopeContext.Provider>
