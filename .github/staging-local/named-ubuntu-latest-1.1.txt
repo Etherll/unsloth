@@ -1,0 +1,11 @@
+tests/test_audio_vlm_completion_masking.py
+tests/test_audio_rows_arrow.py
+tests/test_audio_vlm_multimodal_lm_checked.py
+tests/test_audio_vlm_nullable_eval_images.py
+tests/test_audio_vlm_train_load.py
+tests/test_export_audio_vlm_loads_as_vision.py
+tests/test_online_tokenization.py
+tests/test_online_tokenization_runtime.py
+tests/test_online_tokenization_wiring.py
+tests/test_trainer_audio_vlm_image_and_audio.py
+tests/test_whisper_audio_vlm_eval_dataset.py
