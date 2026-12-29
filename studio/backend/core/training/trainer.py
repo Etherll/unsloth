@@ -5289,13 +5289,19 @@ class UnslothTrainer:
                                 ]
                             )
 
-                    image_kwargs = {"images": images} if any(images) else {}
+                    processor_kwargs = {"images": images} if any(images) else {}
+                    # The template may have written BOS already (Gemma 3n), as in apply_chat_template(tokenize = True).
+                    bos_token = getattr(
+                        getattr(processor, "tokenizer", processor), "bos_token", None
+                    )
+                    if bos_token and texts[0].startswith(bos_token):
+                        processor_kwargs["add_special_tokens"] = False
                     batch = processor(
                         text = texts,
                         audio = audios,
                         return_tensors = "pt",
                         padding = True,
-                        **image_kwargs,
+                        **processor_kwargs,
                     )
 
                     batch["labels"] = mask_padding_labels(

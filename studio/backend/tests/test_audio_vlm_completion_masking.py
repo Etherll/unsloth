@@ -200,3 +200,27 @@ def test_lfm3_audio_placeholders_on_the_processor_stay_out_of_the_loss(fake_unsl
     for ids, labels in zip(batch["input_ids"].tolist(), batch["labels"].tolist()):
         assert AUDIO in ids
         assert labels == [-100 if token in (PAD, AUDIO) else token for token in ids]
+
+
+@pytest.mark.parametrize("template_writes_bos", [True, False])
+def test_each_example_starts_with_one_bos(fake_unsloth, template_writes_bos):
+    class Processor(_Processor):
+        def apply_chat_template(self, *args, **kwargs):
+            text = super().apply_chat_template(*args, **kwargs)
+            return f"<bos> {text}" if template_writes_bos else text
+
+        def __call__(
+            self,
+            text,
+            add_special_tokens = True,
+            **kwargs,
+        ):
+            return super().__call__(
+                ["<bos> " + t if add_special_tokens else t for t in text], **kwargs
+            )
+
+    processor = Processor()
+    processor.tokenizer.bos_token = "<bos>"
+    for ids in _collate(processor)["input_ids"].tolist():
+        assert [i for i in ids if i != PAD][:2] == _words("<bos>", "<user>")
+        assert ids.count(VOCAB["<bos>"]) == 1
