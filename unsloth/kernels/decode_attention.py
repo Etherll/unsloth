@@ -6,6 +6,7 @@
 import functools
 
 import torch
+from packaging.version import Version
 
 from ..rocm_build import is_rocm_torch
 
@@ -26,6 +27,7 @@ WARPS = 2
 
 
 if triton is not None:
+    TRITON = Version(triton.__version__).release[:2]
 
     @triton.jit
     def _decode_attention_kernel(
@@ -39,7 +41,7 @@ if triton is not None:
         v_offset,
         keep_stride,
         GROUPS: tl.constexpr,  # query heads that share one K / V head
-        PAD: tl.constexpr,  # GROUPS rounded up to a power of two
+        PAD: tl.constexpr,  # power of two >= GROUPS
         KV_HEADS: tl.constexpr,  # K / V heads of the model
         D: tl.constexpr,  # head dimension
         BLOCK: tl.constexpr,  # cache rows per step
@@ -86,7 +88,7 @@ if triton is not None:
         part_ptr,
         out_ptr,
         GROUPS: tl.constexpr,  # query heads that share one K / V head
-        PAD: tl.constexpr,  # GROUPS rounded up to a power of two
+        PAD: tl.constexpr,  # power of two >= GROUPS
         D: tl.constexpr,  # head dimension
         PARTS: tl.constexpr,  # programs that share the rows of one K / V head
     ):
@@ -104,6 +106,13 @@ if triton is not None:
 def supported(device, n_heads, n_kv_heads, head_dim) -> bool:
     if triton is None or device.type != "cuda" or is_rocm_torch(torch):
         return False
+    if TRITON < (3, 5):
+        card = torch.cuda.get_device_capability(device)[0]
+        # 16 rows cost a T4 up to 36%
+        if card < 8 and n_heads <= 4 * n_kv_heads:
+            return False
+        if card >= 10 and TRITON < (3, 3):
+            return False  # aborts the process
     return n_heads % n_kv_heads == 0 and head_dim >= 16 and head_dim & (head_dim - 1) == 0
 
 
@@ -124,9 +133,12 @@ _TIMED = {(8, 0), (8, 6), (8, 9), (12, 0)}
 
 
 @functools.lru_cache(maxsize = None)
-def pays_without_padding(device):
+def pays_without_padding(device, groups = 16):
     """On a T4 torch's own attention, started from Python, is up to 14% faster than this kernel."""
-    return torch.cuda.get_device_capability(device) in _TIMED
+    card = torch.cuda.get_device_capability(device)
+    if groups <= 8 and triton is not None and TRITON < (3, 5):
+        return card == (12, 0)  # only an RTX 5090 was timed
+    return card in _TIMED
 
 
 def parts(cache, padding = False):
@@ -156,11 +168,16 @@ def decode_attention(
     out = torch.empty_like(q)
     groups = n_heads // n_kv_heads
     pad = 1 << (groups - 1).bit_length()
+    if TRITON < (3, 5):
+        pad = max(16, pad)  # the least tl.dot takes
+    precision = _precision(q.dtype)
+    if TRITON < (3, 3) and q.is_cuda and torch.cuda.get_device_capability(q.device)[0] < 8:
+        precision = "ieee"  # no TF32 on a T4
     programs = bsz * n_kv_heads * split
     parts = torch.empty((programs * pad, head_dim + 2), dtype = torch.float32, device = q.device)
     _decode_attention_kernel[(programs,)](
         q, cache, keep.view(torch.uint8), slot, parts, scale, cache.stride(0), cache.stride(1), keep.stride(0),
-        GROUPS = groups, PAD = pad, KV_HEADS = n_kv_heads, D = head_dim, BLOCK = BLOCK, PARTS = split, PRECISION = _precision(q.dtype),
+        GROUPS = groups, PAD = pad, KV_HEADS = n_kv_heads, D = head_dim, BLOCK = BLOCK, PARTS = split, PRECISION = precision,
         num_warps = WARPS, enable_fp_fusion = True,
     )  # fmt: skip
     _decode_attention_join_kernel[(bsz * n_heads,)](

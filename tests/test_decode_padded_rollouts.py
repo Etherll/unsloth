@@ -130,7 +130,7 @@ def graphs(monkeypatch):
 
     monkeypatch.setattr(D, "decode_attention", attend)
     monkeypatch.setattr(D, "supported", lambda *args: True)
-    monkeypatch.setattr(D, "pays_without_padding", lambda device: True)
+    monkeypatch.setattr(D, "pays_without_padding", lambda *args: True)
     log.built = set()
     monkeypatch.setattr(D, "BUILT", log.built)
     monkeypatch.setattr(G, "_capture", capture)
@@ -200,7 +200,8 @@ def test_other_batches_keep_their_path(why, graphs, monkeypatch):
     if why in ("no padding", "one row", "one padded row"):
         monkeypatch.setattr(G, "WHOLE_GRAPH", False)
     if why == "a T4":
-        monkeypatch.setattr(D, "pays_without_padding", lambda device: False)
+        monkeypatch.setattr(G, "WHOLE_BUILD_STEPS", 0)
+        monkeypatch.setattr(D, "pays_without_padding", lambda device, groups: groups != 2)
     if why == "power of two spans":
         monkeypatch.setattr(G, "FULL", True)
     if why == "switched off":
@@ -218,23 +219,30 @@ def test_programs_per_head(monkeypatch):
     def parts(rows, bsz, **padding):
         return D.parts(torch.empty(rows, 2, bsz, 1, 1, device = "meta"), **padding)
 
-    monkeypatch.setattr(D, "pays_without_padding", lambda device: True)
+    monkeypatch.setattr(D, "pays_without_padding", lambda *args: True)
     assert [parts(2048, n) for n in (1, 2, 3, 16)] == [4] * 4
     assert [parts(2304, n) for n in (1, 2, 3, 16)] == [16, 16, 8, 8]
     assert [parts(2304, n, padding = True) for n in (2, 3, 16)] == [16, 4, 4]
-    monkeypatch.setattr(D, "pays_without_padding", lambda device: False)
+    monkeypatch.setattr(D, "pays_without_padding", lambda *args: False)
     assert parts(2304, 1) == parts(2304, 8) == 4
 
 
-def test_only_chips_with_a_timed_card_take_the_whole_step_without_padding(monkeypatch):
+@pytest.mark.parametrize("groups", [8, 9])
+@pytest.mark.parametrize("version", [(3, 2), (3, 4), (3, 5)])
+def test_only_chips_with_a_timed_card_take_the_whole_step_without_padding(
+    version, groups, monkeypatch
+):
+    pytest.importorskip("triton")
+    monkeypatch.setattr(D, "TRITON", version)
     cards = [(7, 5), (8, 0), (8, 6), (8, 9), (9, 0), (10, 0), (12, 0)]
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda device: cards[device])
     D.pays_without_padding.cache_clear()
     try:
-        taken = [card for index, card in enumerate(cards) if D.pays_without_padding(index)]
+        taken = [card for index, card in enumerate(cards) if D.pays_without_padding(index, groups)]
     finally:
         D.pays_without_padding.cache_clear()
-    assert taken == [(8, 0), (8, 6), (8, 9), (12, 0)]
+    timed = [(12, 0)] if version < (3, 5) and groups == 8 else [(8, 0), (8, 6), (8, 9), (12, 0)]
+    assert taken == timed
 
 
 @pytest.mark.parametrize("whole", [True, False])
@@ -307,6 +315,50 @@ def test_tf32_only_where_torch_may_use_it(allow_tf32):
     assert D._precision(torch.bfloat16) is None and D._precision(torch.float16) is None
 
 
+@pytest.mark.parametrize("card", [(7, 5), (8, 0), (12, 0)])
+@pytest.mark.parametrize("version", [(3, 2), (3, 3), (3, 4), (3, 5), (3, 8)])
+def test_rows_and_precision_this_triton_can_compile(version, card, allow_tf32, monkeypatch):
+    pytest.importorskip("triton")
+    launches = []
+
+    class Kernel:
+        def __getitem__(self, grid):
+            return lambda *args, **options: launches.append((args, options))
+
+    def capability(device):
+        assert device in (torch.device("cpu"), torch.device("cuda", 1))  # launch(), supported()
+        return card
+
+    monkeypatch.setattr(D, "TRITON", version)
+    monkeypatch.setattr(D, "is_rocm_torch", lambda torch: False)
+    monkeypatch.setattr(D, "_decode_attention_kernel", Kernel())
+    monkeypatch.setattr(D, "_decode_attention_join_kernel", Kernel())
+    monkeypatch.setattr(torch.cuda, "get_device_capability", capability)
+
+    def launch(groups, dtype = torch.float16):
+        launches.clear()
+        Q = torch.zeros(3, groups * 2, 1, 16, dtype = dtype).as_subclass(_OnGpu)
+        cache, keep = torch.zeros(4, 2, 3, 2, 16, dtype = dtype), torch.ones(3, 4, dtype = torch.bool)
+        D.decode_attention(Q, cache, keep, torch.tensor([0]), 0.25)
+        (args, options), (join_args, join) = launches
+        assert join["PAD"] == options["PAD"] and join_args[0] is args[4]
+        assert args[4].shape[0] == 3 * 2 * D.PARTS * options["PAD"]
+        return options["PAD"], options["PRECISION"]
+
+    rows = [launch(groups)[0] for groups in (1, 2, 7, 8, 16, 20)]
+    assert rows == ([16, 16, 16, 16, 16, 32] if version < (3, 5) else [1, 2, 8, 8, 16, 32])
+    used = [D.supported(torch.device("cuda", 1), groups * 2, 2, 64) for groups in (1, 2, 4, 5, 8)]
+    slow = version < (3, 5) and card == (7, 5)
+    aborts = version == (3, 2) and card == (12, 0)
+    assert used == [not (slow or aborts)] * 3 + [not aborts] * 2
+    exact = version == (3, 2) and card == (7, 5)
+    assert launch(7)[1] == ("ieee" if exact else None)
+    allow_tf32(True)
+    assert launch(7, torch.float32)[1] == ("ieee" if exact else "tf32")
+    allow_tf32(False)
+    assert launch(7, torch.float32)[1] == "ieee"
+
+
 cuda = pytest.mark.skipif(not torch.cuda.is_available(), reason = "CUDA only")
 
 
@@ -328,6 +380,25 @@ def test_float32_products_keep_their_precision(allow_tf32):
     assert error(False) < 2e-6
     if torch.cuda.get_device_capability()[0] >= 8 and torch.version.hip is None:
         assert error(True) > 2e-5
+
+
+@cuda
+@pytest.mark.parametrize("dtype, limit", [(torch.float16, 1e-3), (torch.float32, 2e-6)])
+@pytest.mark.parametrize("groups", [1, 2, 7, 8, 16])
+def test_few_query_heads_share_a_kv_head(groups, dtype, limit, allow_tf32):
+    """Triton before 3.5 has no tl.dot of fewer than 16 rows."""
+    allow_tf32(False)
+    generator = torch.Generator("cuda").manual_seed(0)
+    cache, Q = (
+        torch.randn(shape, device = "cuda", dtype = dtype, generator = generator)
+        for shape in ((512, 2, 3, 2, 64), (3, groups * 2, 1, 64))
+    )  # fmt: skip
+    keep = torch.ones(3, 512, dtype = torch.bool, device = "cuda")
+    keep[1, :100] = False
+    args = cache, keep, torch.tensor([400], device = "cuda"), 64**-0.5
+    want = _attend(Q.double(), *args)
+    got = D.decode_attention(Q, *args).double()
+    assert float((got - want).norm() / want.norm()) < limit
 
 
 @cuda
