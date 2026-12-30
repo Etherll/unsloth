@@ -1,0 +1,5 @@
+tests/test_triton_guard.py
+tests/test_cosmos3_guardrail_preflight.py
+tests/test_video_cosmos3.py
+tests/test_mlx_repair.py
+tests/test_msvc_env_triton_hint.py
