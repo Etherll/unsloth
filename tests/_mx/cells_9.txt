@@ -1,0 +1,25 @@
+qwen3 rloo 16bit dp=2,tp=2 bs=4 ga=2 steps=4 fakevllm=1 force=1 tag=V
+qwen3 rloo 16bit dp=2,pp=2 bs=4 ga=2 steps=4 fakevllm=1 force=1 tag=V
+qwen3 rloo 16bit tp=2,pp=2 bs=4 ga=2 steps=4 fakevllm=1 force=1 tag=V
+qwen3 rloo 16bit dp=2,tp=2,fsdp=1 bs=4 ga=2 steps=4 fakevllm=1 force=1 tag=V
+qwen3 sdft 16bit dp=2,tp=2,fsdp=1 bs=4 ga=2 steps=4 force=1 tag=A
+qwen3 sdft 16bit dp=2,pp=2,fsdp=1 bs=2 ga=2 steps=4 args={"num_iterations":2} force=1 tag=I
+qwen3 sdft 16bit tp=2 bs=4 ga=2 steps=4 force=1 tag=A
+qwen3 sdft 16bit dp=2,tp=2,fsdp=1 bs=2 ga=2 steps=4 args={"num_iterations":2} force=1 tag=I
+qwen3 sdft 16bit fsdp=2 bs=2 ga=2 steps=-1 data=21 args={"num_train_epochs":2} force=1 tag=U
+qwen3 sdft 16bit tp=2,pp=2 bs=2 ga=2 steps=4 args={"num_iterations":2} force=1 tag=I
+qwen3 sdft 16bit dp=2,tp=2 bs=2 ga=2 steps=4 args={"num_iterations":2} force=1 tag=I
+qwen3 sdft 16bit dp=2,tp=2 bs=2 ga=4 steps=3 force=1 tag=G
+qwen3 sdft 16bit dp=2,tp=2,fsdp=1 bs=2 ga=4 steps=3 force=1 tag=G
+qwen3 sdft 16bit dp=2 bs=4 ga=2 steps=4 force=1 tag=A
+qwen3 sdft 16bit dp=2,pp=2 bs=2 ga=2 steps=4 args={"num_iterations":2} force=1 tag=I
+qwen3 sdft 16bit dp=2,pp=2,fsdp=1 bs=2 ga=2 steps=-1 data=21 args={"num_train_epochs":2} force=1 tag=U
+qwen3 sdft 16bit pp=2 bs=4 ga=2 steps=4 force=1 tag=A
+qwen3 sdft 16bit fsdp=2 bs=2 ga=2 steps=4 args={"num_iterations":2} force=1 tag=I
+qwen3 sdft 16bit fsdp=2 bs=4 ga=2 steps=4 force=1 tag=A
+qwen3 sdft 16bit pp=2 bs=2 ga=2 steps=-1 data=21 args={"num_train_epochs":2} force=1 tag=U
+qwen3 sdft 16bit tp=2 bs=2 ga=4 steps=3 force=1 tag=G
+qwen3 sdft 16bit tp=2,pp=2 bs=2 ga=2 steps=-1 data=21 args={"num_train_epochs":2} force=1 tag=U
+qwen3 sdft 16bit fsdp=2 bs=2 ga=4 steps=3 force=1 tag=G
+qwen3 sdft 16bit tp=2 bs=2 ga=2 steps=-1 data=21 args={"num_train_epochs":2} force=1 tag=U
+qwen3 sdft 16bit dp=2 bs=2 ga=2 steps=4 args={"num_iterations":2} force=1 tag=I

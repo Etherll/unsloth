@@ -1,0 +1,25 @@
+qwen3_moe gold 16bit ep=2,pp=2 bs=2 ga=2 steps=-1 data=21 args={"num_train_epochs":2} force=1 tag=U
+qwen3_moe gold 16bit ep=2 bs=2 ga=2 steps=-1 data=21 args={"num_train_epochs":2} force=1 tag=U
+qwen3_moe gold 16bit ep=2 bs=4 ga=2 steps=4 force=1 tag=A
+qwen3_moe gold 16bit ep=2,tp=2 bs=2 ga=2 steps=-1 data=21 args={"num_train_epochs":2} force=1 tag=U
+qwen3_moe gold 16bit ep=2,pp=2 bs=2 ga=4 steps=3 force=1 tag=G
+qwen3_moe grpo 16bit ep=2,cp=2 bs=2 ga=4 steps=3 force=1 tag=G
+qwen3_moe grpo 16bit ep=2 bs=4 ga=2 steps=4 force=1 tag=A
+qwen3_moe grpo 16bit ep=2 bs=2 ga=2 steps=-1 data=21 args={"num_train_epochs":2} force=1 tag=U
+qwen3_moe grpo 16bit ep=2,cp=2 bs=2 ga=2 steps=4 args={"num_iterations":2} force=1 tag=I
+qwen3_moe grpo 16bit ep=2 bs=2 ga=2 steps=4 args={"num_iterations":2} force=1 tag=I
+qwen3_moe grpo 16bit ep=2,tp=2 bs=4 ga=2 steps=4 force=1 tag=A
+qwen3_moe grpo 16bit ep=2,cp=2 bs=4 ga=2 steps=4 force=1 tag=A
+qwen3_moe grpo 16bit ep=2,pp=2 bs=4 ga=2 steps=4 force=1 tag=A
+qwen3_moe grpo 16bit ep=2,pp=2 bs=2 ga=2 steps=4 args={"num_iterations":2} force=1 tag=I
+qwen3_moe grpo 16bit ep=2,pp=2 bs=2 ga=2 steps=-1 data=21 args={"num_train_epochs":2} force=1 tag=U
+qwen3_moe grpo 16bit ep=2,cp=2 bs=2 ga=2 steps=-1 data=21 args={"num_train_epochs":2} force=1 tag=U
+qwen3_moe grpo 16bit ep=2,tp=2 bs=2 ga=4 steps=3 force=1 tag=G
+qwen3_moe grpo 16bit ep=2,pp=2 bs=2 ga=4 steps=3 force=1 tag=G
+qwen3_moe grpo 16bit ep=2,tp=2 bs=2 ga=2 steps=-1 data=21 args={"num_train_epochs":2} force=1 tag=U
+qwen3_moe grpo 16bit ep=2,tp=2 bs=2 ga=2 steps=4 args={"num_iterations":2} force=1 tag=I
+qwen3_moe grpo 16bit ep=2 bs=2 ga=4 steps=3 force=1 tag=G
+qwen3_moe online_dpo 16bit ep=2,tp=2 bs=2 ga=4 steps=3 force=1 tag=G
+qwen3_moe online_dpo 16bit ep=2,tp=2 bs=4 ga=2 steps=4 force=1 tag=A
+qwen3_moe online_dpo 16bit ep=2 bs=2 ga=4 steps=3 force=1 tag=G
+qwen3_moe online_dpo 16bit ep=2,tp=2 bs=2 ga=2 steps=-1 data=21 args={"num_train_epochs":2} force=1 tag=U

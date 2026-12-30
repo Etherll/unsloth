@@ -1,0 +1,25 @@
+qwen3 sdpo 16bit tp=2 bs=2 ga=4 steps=3 args={"teacher_model_kind":"live"} force=1 tag=G
+qwen3 sdpo 16bit dp=2,tp=2,fsdp=1 bs=2 ga=2 steps=4 args={"teacher_model_kind":"live","num_iterations":2} force=1 tag=I
+qwen3 sdpo 16bit dp=2,pp=2 bs=2 ga=4 steps=3 force=1 tag=G
+qwen3_moe distillation 16bit ep=2,pp=2 bs=4 ga=2 steps=4 force=1 tag=A
+qwen3_moe distillation 16bit ep=2,tp=2 bs=2 ga=2 steps=-1 data=21 args={"num_train_epochs":2} force=1 tag=U
+qwen3_moe distillation 16bit ep=2,pp=2 bs=2 ga=2 steps=-1 data=21 args={"num_train_epochs":2} force=1 tag=U
+qwen3_moe distillation 16bit ep=2,tp=2 bs=4 ga=2 steps=4 force=1 tag=A
+qwen3_moe distillation 16bit ep=2,tp=2 bs=2 ga=4 steps=3 force=1 tag=G
+qwen3_moe distillation 16bit ep=2 bs=4 ga=2 steps=4 force=1 tag=A
+qwen3_moe distillation 16bit ep=2,pp=2 bs=2 ga=4 steps=3 force=1 tag=G
+qwen3_moe distillation 16bit ep=2 bs=2 ga=2 steps=-1 data=21 args={"num_train_epochs":2} force=1 tag=U
+qwen3_moe distillation 16bit ep=2 bs=2 ga=4 steps=3 force=1 tag=G
+qwen3_moe gkd 16bit ep=2,pp=2 bs=2 ga=4 steps=3 force=1 tag=G
+qwen3_moe gkd 16bit ep=2,pp=2 bs=4 ga=2 steps=4 force=1 tag=A
+qwen3_moe gkd 16bit ep=2,tp=2 bs=2 ga=2 steps=-1 data=21 args={"num_train_epochs":2} force=1 tag=U
+qwen3_moe gkd 16bit ep=2,tp=2 bs=2 ga=4 steps=3 force=1 tag=G
+qwen3_moe gkd 16bit ep=2,pp=2 bs=2 ga=2 steps=-1 data=21 args={"num_train_epochs":2} force=1 tag=U
+qwen3_moe gkd 16bit ep=2,tp=2 bs=4 ga=2 steps=4 force=1 tag=A
+qwen3_moe gkd 16bit ep=2 bs=2 ga=4 steps=3 force=1 tag=G
+qwen3_moe gkd 16bit ep=2 bs=4 ga=2 steps=4 force=1 tag=A
+qwen3_moe gkd 16bit ep=2 bs=2 ga=2 steps=-1 data=21 args={"num_train_epochs":2} force=1 tag=U
+qwen3_moe gold 16bit ep=2 bs=2 ga=4 steps=3 force=1 tag=G
+qwen3_moe gold 16bit ep=2,tp=2 bs=4 ga=2 steps=4 force=1 tag=A
+qwen3_moe gold 16bit ep=2,pp=2 bs=4 ga=2 steps=4 force=1 tag=A
+qwen3_moe gold 16bit ep=2,tp=2 bs=2 ga=4 steps=3 force=1 tag=G
