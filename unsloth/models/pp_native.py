@@ -95,6 +95,10 @@ _PP_MOE_COMPOSED = (
     "Unsloth: pipeline parallelism carries the mixture-of-experts router auxiliary loss on a pp-only mesh; "
     "pp x dp / pp x tp over a mixture-of-experts model is not supported yet."
 )
+_PP_MOE_CP = (
+    "Unsloth: context parallel inside pipeline stages does not add up the router auxiliary loss yet: set "
+    "router_aux_loss_coef = 0.0 in the trainer config (and output_router_logits = False)."
+)
 # Layers reading another layer's state, or extra per-layer inputs: a stage boundary would cut them.
 _CROSS_LAYER_CONFIG_KEYS = (
     "num_kv_shared_layers",
@@ -150,6 +154,9 @@ _MEDIA_INPUT_KEYS = (
 # 0 / 1 mask of tokens the router aux loss counts when no attention_mask says so; never passed to the model.
 _REAL_TOKENS = "_unsloth_pp_real_tokens"
 _STEP_KWARGS = ("attention_mask", "position_ids", _REAL_TOKENS)
+_CP_STEP_KWARGS = _STEP_KWARGS + (
+    "shift_labels",
+)  # context parallel shifts the labels before it cuts the rows
 _STAGE_IDS = "_unsloth_pp_input_ids"  # the batch's token ids, for stages after the first
 _MULTI_STAGE_DP = (
     "Unsloth: native FSDP2 data parallel over a pipeline with several stages per rank is not supported "
@@ -2901,6 +2908,10 @@ class PipelineParallel:
         # DDP-style dp: the loss is normalised over all replicas' tokens; the caller averages gradients.
         self.ddp_mesh = None
         self.shared_experts = False
+        # Context parallel inside the stages (pp_env): the manager whose shard of every row this rank runs, and the
+        # flattened (dp, cp) mesh the loss and the gradients are averaged over.
+        self.cp = None
+        self.sync_mesh = None
         self._kept = (
             None  # PPConfig.keep_replica: [(container, key, module, stub)] of the other stages
         )
@@ -2949,6 +2960,8 @@ class PipelineParallel:
             meshes["dp"] = self.ddp_mesh
         if self.tp_mesh is not None:
             meshes["tp"] = self.tp_mesh
+        if self.cp is not None:
+            meshes["cp"] = self.cp.mesh
         return meshes
 
     def _check_composed(self):
@@ -3177,7 +3190,10 @@ class PipelineParallel:
         _note_trained(self)
         self._check_composed()
         _refuse_media_inputs(kwargs, "step")
-        if self.ctx.moe is not None and (
+        if self.cp is not None:
+            if self._router_aux_on():
+                raise ValueError(_PP_MOE_CP)
+        elif self.ctx.moe is not None and (
             (self.composed and self.ddp_mesh is None)
             or self.dp_mesh is not None
             or self.tp_mesh is not None
@@ -3190,7 +3206,7 @@ class PipelineParallel:
             or self.ddp_mesh is not None
         ):
             raise ValueError(_ADAPTER_COMPOSED.format(type(self.parts.inner).__name__))
-        unknown = sorted(set(kwargs) - set(_STEP_KWARGS))
+        unknown = sorted(set(kwargs) - set(_STEP_KWARGS if self.cp is None else _CP_STEP_KWARGS))
         if unknown:
             raise ValueError(
                 f"Unsloth: PipelineParallel.step takes input_ids, labels, attention_mask, position_ids; got "
@@ -3235,6 +3251,21 @@ class PipelineParallel:
                 num_items_in_batch
             )  # a non-tensor kwarg is replicated per micro-batch
         num_items_in_batch = max(num_items_in_batch, 1)
+        if self.cp is not None:
+            from ..context_parallel import get_cp_manager
+
+            if get_cp_manager() is not self.cp:
+                batch = {"input_ids": input_ids, "labels": labels, **kwargs}
+                with self.cp.stage_batch(batch, bsz // m):
+                    return self.step(
+                        num_items_in_batch = num_items_in_batch,
+                        scaler = scaler,
+                        n_microbatches = m,
+                        loss_scale = loss_scale,
+                        **batch,
+                    )
+            dp_mesh = self.sync_mesh
+            dp_group = dp_mesh.get_group()
         # Gradients are averaged over dp, so scale by dp x (this replica's loss sum / global tokens).
         self._loss_multiplier = (dp_mesh.size() if dp_mesh is not None else 1) * float(loss_scale)
         fresh = not self._built(self._shape_key(bsz // m, seq, m, True))
@@ -3316,6 +3347,15 @@ class PipelineParallel:
         if int(m) <= 1 or moe is None or ctx.aux_batch_rows is None:
             return False
         if not _router_aux_requested(ctx, moe.config):
+            return False
+        try:
+            return bool(_router_aux_coef(moe))
+        except AttributeError:
+            return True
+
+    def _router_aux_on(self):
+        moe = self.ctx.moe
+        if moe is None or not _router_aux_requested(self.ctx, moe.config):
             return False
         try:
             return bool(_router_aux_coef(moe))
@@ -3493,7 +3533,7 @@ class PipelineParallel:
             release_replica(self)
         self._check_composed()
         _refuse_media_inputs(kwargs, "eval_loss")
-        unknown = sorted(set(kwargs) - set(_STEP_KWARGS))
+        unknown = sorted(set(kwargs) - set(_STEP_KWARGS if self.cp is None else _CP_STEP_KWARGS))
         if unknown:
             raise ValueError(f"Unsloth: PipelineParallel.eval_loss takes no {unknown}.")
         bsz, seq = input_ids.shape
@@ -3505,6 +3545,14 @@ class PipelineParallel:
         device = self.device
         if num_items_in_batch is None:
             num_items_in_batch = int((labels[:, 1:] != -100).sum())
+        if self.cp is not None:
+            from ..context_parallel import get_cp_manager
+            if get_cp_manager() is not self.cp:
+                batch = {"input_ids": input_ids, "labels": labels, **kwargs}
+                with self.cp.stage_batch(batch, bsz // m):
+                    return self.eval_loss(
+                        num_items_in_batch = num_items_in_batch, n_microbatches = m, **batch
+                    )
         step_kwargs = _batch_kwargs(kwargs, bsz, device, "eval_loss")
         self._refuse_packed_rows(kwargs.get("position_ids"), kwargs.get("attention_mask"))
         step_kwargs["labels"] = labels.to(device)
@@ -3534,7 +3582,7 @@ class PipelineParallel:
             for st in getattr(schedule, "_stages", None) or (schedule._stage,):
                 st.clear_runtime_states()
         try:
-            return self._batch_loss(m, device, None)
+            return self._batch_loss(m, device, None if self.cp is None else self.cp.group)
         finally:
             self.ctx.carried_aux = None
 

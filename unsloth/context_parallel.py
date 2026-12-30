@@ -1501,6 +1501,49 @@ class ContextParallelManager:
             self.full_attention_mask = None
             self._media_shard = None
 
+    def shard_decoder_batch(self, kwargs: dict) -> tuple:
+        """One decoder call of a trainer step over pipeline stages (models/pp_driver.py): its keyword arguments cut to
+        this rank's shard, and what the attention of every stage needs of the whole rows (stage_scope)."""
+        names = ("input_ids", "attention_mask", "position_ids", "packed_seq_lengths")
+        batch = {name: kwargs.get(name) for name in names}
+        self._prepare_inputs(batch)
+        state = {
+            "positions": batch["position_ids"],
+            "bound": getattr(self, "position_bound", None),
+            "packed": batch["packed_seq_lengths"],
+        }
+        self._ulysses_shard(batch)
+        self._clear_real_tokens()
+        batch["attention_mask"] = None  # right padding only (checked): attention never reads it
+        rest = {k: v for k, v in kwargs.items() if k not in names}
+        return {**rest, **{k: v for k, v in batch.items() if v is not None}}, state
+
+    @contextlib.contextmanager
+    def stage_scope(self, state: dict, start: int, rows: int) -> Iterator[None]:
+        """Ulysses on for `rows` rows from `start` of shard_decoder_batch's call, forward or backward."""
+        global _ACTIVE_MANAGER
+        previous, _ACTIVE_MANAGER = _ACTIVE_MANAGER, self
+        self.packed_seq_lengths = state["packed"]
+        self.full_position_ids = state["positions"][start : start + rows]
+        self.position_bound = state["bound"]
+        try:
+            yield
+        finally:
+            _ACTIVE_MANAGER = previous
+            self.packed_seq_lengths = self.full_position_ids = None
+
+    @contextlib.contextmanager
+    def stage_batch(self, inputs: dict, rows: int) -> Iterator[None]:
+        """One pipeline step's batch (PipelineParallel.step), cut in place to this rank's shard while its forward and
+        backward run. The schedule splits it into micro-batches of `rows` rows, which all count positions from 0."""
+        inputs.pop("packed_seq_lengths", None)
+        with self.apply(inputs):
+            inputs.pop(
+                "attention_mask", None
+            )  # right padding only (checked): attention never reads it
+            self.full_position_ids = self.full_position_ids[:rows]
+            yield
+
     @contextlib.contextmanager
     def apply(self, inputs: dict) -> Iterator[None]:
         self._prepare_inputs(inputs)
@@ -2087,12 +2130,27 @@ def _positional_config_to_keyword(
     return (), out
 
 
+def _pipeline_owns_cp() -> bool:
+    layout = _composed_layout(_env_cp_size())
+    return layout is not None and layout.pp > 1
+
+
+def _env_cp_size() -> int:
+    from .parallel_env import env_cp_size
+    return env_cp_size()
+
+
 def _inject_env_cp(config, kwargs, requested: int, trainer_name: str) -> int:
     """Moves the env cp size / backend into the trainer arguments; returns the cp size the trainer will get."""
     from .parallel_env import env_cp_backend, env_cp_size
 
     size = env_cp_size()
     backend = env_cp_backend()
+    if size > 1 and requested in (1, size) and _pipeline_owns_cp():
+        # The pipeline step cuts the rows itself (models/pp_env.py); the trainer runs as without context parallel.
+        if kwargs.pop("context_parallel_size", None) is None and requested == size:
+            config.context_parallel_size = 1
+        return 1
     if config is not None and not _declares_cp_fields(config):
         # Unsloth's wrapper rebuilds plain TrainingArguments via to_dict(), dropping attributes set here: use kwargs.
         config = None

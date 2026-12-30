@@ -134,11 +134,22 @@ OWN_MUONS = ("muon", "unslothmuon", "muon_8bit", "unslothmuon_8bit")
 RULES = (
     Rule(
         "cp x pp",
-        "context parallel inside pipeline stages",
-        lambda q: q.cp > 1 and q.pp > 1,
-        "context parallel inside pipeline stages is not composed yet (stage boundaries would carry sequence "
-        "shards the schedule does not know about)",
-        "drop cp, or drop pp (cp composes with tp and with DDP / FSDP2)",
+        "context parallel inside pipeline stages for custom trainers, with FSDP2, the ring backend, linear attention "
+        "hybrids, the MoE router auxiliary loss or an interleaved schedule",
+        lambda q: q.cp > 1
+        and q.pp > 1
+        and (
+            q.trainer == "other"
+            or q.fsdp2
+            or q.cp_backend == "ring"
+            or q.hybrid
+            or (q.moe and q.router_aux_loss)
+            or q.pp_schedule == "interleaved1f1b"
+        ),
+        "each cp rank's shard of the rows runs through its own pipeline with Ulysses in every stage; these paths are "
+        "not composed with it yet",
+        "SFT, DPO or GRPO with UNSLOTH_FSDP2=0 and cp_backend=ulysses, or drop cp or pp (cp composes with tp and with "
+        "DDP / FSDP2)",
     ),
     Rule(
         "cp x tp",
@@ -525,7 +536,7 @@ FEATURES = (
         "cp.ulysses",
         "parallel",
         "context_parallel.py, utils/ulysses.py, utils/ulysses_hybrid.py",
-        lambda q: q.cp > 1 and q.cp_backend != "ring",
+        lambda q: q.cp > 1 and q.cp_backend != "ring" and q.pp == 1,
         mesh = ("cp",),
         consumes = ("input_ids", "labels", "position_ids", "num_items_in_batch"),
         uses = ("packed_seq_lengths",),
@@ -533,6 +544,17 @@ FEATURES = (
         # decoder_layer.forward: a pre-hook drops the per-layer mask (context_parallel.py).
         hooks = ("Trainer.__init__", "decoder_layer.forward", "attention_function"),
         exclusive = ("trainer.training_step", "trainer.prediction_step"),
+    ),
+    Feature(
+        "cp.ulysses in pipeline stages",
+        "parallel",
+        "models/pp_env.py (_attach_context_parallel), context_parallel.py (stage_batch)",
+        lambda q: q.cp > 1 and q.cp_backend != "ring" and q.pp > 1,
+        mesh = ("cp",),
+        consumes = ("input_ids", "labels", "num_items_in_batch"),
+        produces = ("seq_shard", "shift_labels"),
+        # The pipeline step owns training_step and cuts its batch through the manager.
+        hooks = ("decoder_layer.forward", "attention_function"),
     ),
     Feature(
         "cp.ring",
@@ -2033,7 +2055,96 @@ _LEGACY_NOTE = (
     "checkpointing, block compile, Unsloth's fast kernels, sizes above 2"
 )
 _PP_ONLY = {"pp": (2,), "pp_schedule": ("1f1b",)}
+_CP_PP = _GLOO + "test_cp_x_pp_matches_one_process"
+_CP_PP_ENGAGED = (
+    " (each stage's attention exchanged heads for tokens, stage 0 embedded seq / cp tokens)"
+)
+_CP_PP_MATCH = {
+    **_LEGACY,
+    "trainer": ("sft", "trainer"),
+    "family": ("llama", "qwen3", "gemma3"),
+    "windowed": (False, True),
+    "attention": ("sdpa", "eager"),
+    "packing": (False, True),
+    "memory": (*_WITH_UNSLOTH_GC, "unsloth_gc"),
+    "mode": ("lora", "qlora", "full"),
+    "pp": (2,),
+    "pp_schedule": ("1f1b", "gpipe", None),
+    "cp": (2,),
+    "cp_backend": ("ulysses", None),
+    "fsdp2": (False,),
+    "kernels": (False, True),
+    "loss": ("standard", "fused_ce"),
+}
+_CP_PP_BLOCK = _GLOO + "test_cp_x_pp_block_compile_matches_one_process"
+_CP_PP_MOE = "tests/test_cp_pp_gloo.py::test_cp_x_pp_moe_matches_one_process"
+_CP_PP_RL = "tests/test_cp_pp_gloo.py::test_cp_x_pp_"
+_CP_PP_MODES = _CP_PP_RL + "training_modes_match_one_process"
+_CP_PP_CUDA = "tests/test_cp_tp_cuda.py::test_cp_x_pp_trainers_with_default_settings_match_one_gpu"
+_CP_PP_RL_MATCH = {
+    **_CP_PP_MATCH,
+    "trainer": ("dpo", "grpo", "other_rl"),
+    "loss": ("standard", "fused_rl", "fused_ce"),
+    "dp": (1, 2),
+    "tp": _ONE,
+}
 _LEGACY_CELLS = (
+    Cell(
+        "pp x cp Ulysses on MoE models without the router auxiliary loss, eager",
+        {
+            **_CP_PP_MATCH,
+            "trainer": ("sft", "trainer", "dpo"),
+            "family": ("qwen3_moe", "mixtral", "olmoe", "qwen2_moe", "ernie4_5_moe"),
+            "mode": ("lora",),
+            "loss": ("standard", "fused_rl"),
+            "moe": (True,),
+            "router_aux_loss": (False,),
+            "packing": (False,),
+            "dp": _ONE,
+            "tp": _ONE,
+        },
+        parity = _CP_PP_MOE,
+        engagement = _CP_PP_MOE + _CP_PP_ENGAGED,
+        compile = _LEGACY_EAGER,
+    ),
+    Cell(
+        "pp x cp Ulysses, with dp (DDP), Unsloth block compile",
+        {**_CP_PP_MATCH, "compile": ("block",), "dp": (1, 2), "tp": _ONE},
+        parity = _CP_PP_BLOCK + "; " + _CP_PP_CUDA + "[sft*] (fused kernels, packed rows)",
+        engagement = _CP_PP_BLOCK + " (compiled classes and graphs counted on every stage)",
+        compile = _CP_PP_BLOCK + " (graph breaks / recompiles <= one process)",
+        min_torch = BLOCK_COMPILE_TORCH,
+    ),
+    Cell(
+        "pp x cp Ulysses for preference trainers and GRPO, eager",
+        {**_CP_PP_RL_MATCH, "compile": ("eager",)},
+        parity = _CP_PP_RL
+        + "preference_trainers_match_one_process, "
+        + _CP_PP_RL
+        + "grpo_matches_one_process, "
+        + _CP_PP_MODES
+        + "[*-eager]",
+        engagement = _CP_PP_RL + "preference_trainers_match_one_process" + _CP_PP_ENGAGED,
+        compile = _LEGACY_EAGER,
+    ),
+    Cell(
+        "pp x cp Ulysses for preference trainers and GRPO, Unsloth block compile",
+        {**_CP_PP_RL_MATCH, "compile": ("block",)},
+        parity = _CP_PP_MODES + "[*-block]; " + _CP_PP_CUDA + "[dpo*|grpo*] (fused kernels)",
+        engagement = _CP_PP_MODES + "[*-block] (every stage compiled its layers)",
+        compile = _CP_PP_BLOCK + " (graph breaks / recompiles <= one process)",
+        min_torch = BLOCK_COMPILE_TORCH,
+    ),
+    Cell(
+        "pp x cp Ulysses, with dp (DDP) or tp, eager",
+        {**_CP_PP_MATCH, "dp": (1, 2), "tp": (1, 2)},
+        parity = _CP_PP,
+        engagement = _CP_PP + _CP_PP_ENGAGED,
+        compile = _LEGACY_EAGER,
+        note = "packed and padding-free rows: "
+        + _GLOO
+        + "test_cp_x_pp_runs_match_one_process; evaluation: test_cp_x_pp_evaluation_matches_one_process",
+    ),
     Cell(
         "pp x tp (one stage per rank), eager",
         {**_LEGACY, **_PP_ONLY, "dp": _ONE, "tp": (2,), "fsdp2": (False,)},
