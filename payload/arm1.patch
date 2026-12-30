@@ -1,0 +1,648 @@
+diff --git a/tests/test_ddp_export_once_gloo.py b/tests/test_ddp_export_once_gloo.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..88ee59f69847a085cb392a83f97b22e5c250c288
+--- /dev/null
++++ b/tests/test_ddp_export_once_gloo.py
+@@ -0,0 +1,338 @@
++# SPDX-License-Identifier: AGPL-3.0-only
++# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
++
++"""Exports in a DDP script: called by every process or by one, one folder is written once and nobody waits for ever."""
++
++import multiprocessing
++import os
++
++if multiprocessing.parent_process() is not None or getattr(
++    multiprocessing.current_process(), "_inheriting", False
++):
++    os.environ["CUDA_VISIBLE_DEVICES"] = ""
++
++import sys  # noqa: E402
++import tempfile  # noqa: E402
++import time  # noqa: E402
++
++import pytest  # noqa: E402
++import torch  # noqa: E402
++
++sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
++from test_tp_native_gloo import _free_port, _import_checkout_unsloth  # noqa: E402
++
++# As llama.cpp's converter: the file is there a while before the process ends.
++_CONVERTER = """import os, sys, time
++out = sys.argv[sys.argv.index("--outfile") + 1]
++if os.path.exists(os.environ["CONVERTER_FAILS"]):
++    sys.exit("the disk is full")
++time.sleep(0.3)
++with open(out, "wb") as f:
++    f.write(b"GGUF")
++with open(os.environ["CONVERTER_CALLS"], "a") as f:
++    f.write("one\\n")
++time.sleep(0.7)
++"""
++
++
++def _model(tmp):
++    from peft import LoraConfig, get_peft_model
++    from transformers import AutoModelForCausalLM, PreTrainedTokenizerFast
++
++    base = os.path.join(tmp, "base")
++    torch.manual_seed(0)
++    config = LoraConfig(r = 4, target_modules = ["q_proj", "v_proj"], init_lora_weights = False)
++    model = get_peft_model(AutoModelForCausalLM.from_pretrained(base), config)
++    return model, PreTrainedTokenizerFast.from_pretrained(base)
++
++
++def _checkpoint(tmp):
++    from tokenizers import Tokenizer, models, pre_tokenizers
++    from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
++
++    config = LlamaConfig(
++        vocab_size = 64,
++        hidden_size = 32,
++        intermediate_size = 64,
++        num_hidden_layers = 2,
++        num_attention_heads = 4,
++        num_key_value_heads = 2,
++    )
++    base = os.path.join(tmp, "base")
++    LlamaForCausalLM(config).save_pretrained(base)
++    words = Tokenizer(models.WordLevel({"<unk>": 0, "</s>": 1, "a": 2}, unk_token = "<unk>"))
++    words.pre_tokenizer = pre_tokenizers.Whitespace()
++    PreTrainedTokenizerFast(
++        tokenizer_object = words, unk_token = "<unk>", eos_token = "</s>", pad_token = "</s>"
++    ).save_pretrained(base)
++
++
++def _cases(rank, world, tmp):
++    error = _import_checkout_unsloth()
++    if error is not None:
++        return {"skip": error}
++    import torch.distributed as dist
++    from unsloth import save
++
++    llama = os.path.join(tmp, f"llama{rank}")
++    os.makedirs(llama)
++    with open(os.path.join(llama, "convert_lora_to_gguf.py"), "w") as f:
++        f.write(_CONVERTER)
++    calls, fails = os.path.join(tmp, "calls"), os.path.join(tmp, "fails")
++    os.environ.update(CONVERTER_CALLS = calls, CONVERTER_FAILS = fails)
++    save.LLAMA_CPP_DEFAULT_DIR = llama
++    save.install_llama_cpp = lambda *a, **k: None
++    save._newer_lora_gguf_converter = lambda converter, *a, **k: converter
++    model, tokenizer = _model(tmp)
++    trainable = [n for n, p in model.named_parameters() if p.requires_grad]
++    out = {}
++
++    def converted():
++        """Conversions since the last call, once every process is here."""
++        dist.barrier()
++        count = 0
++        if os.path.exists(calls):
++            with open(calls) as f:
++                count = len(f.read().split())
++        dist.barrier()
++        if rank == 0 and count:
++            os.unlink(calls)
++        dist.barrier()
++        return count
++
++    def gguf(folder, **kwargs):
++        return save.unsloth_save_pretrained_gguf(
++            model, os.path.join(tmp, folder), tokenizer, save_method = "lora", **kwargs
++        )
++
++    def stand_in(name, seconds = 0.5):
++        """Replaces the slow part of an export by one that writes a file and counts."""
++
++        def write(*args, **kwargs):
++            time.sleep(seconds)
++            with open(calls, "a") as f:
++                f.write(f"{name}\n")
++
++        return write
++
++    one = gguf("same")
++    out["same"] = (os.path.basename(one), os.path.isfile(one), converted())
++    out["files"] = sorted(os.listdir(os.path.join(tmp, "same")))
++    # The same folder again is a new export, not the old result.
++    out["again"] = (os.path.isfile(gguf("same")), converted())
++    out["two folders"] = (os.path.isfile(gguf(f"own{rank}")), converted())
++    if rank == 0:
++        gguf("guarded")
++    out["guarded"] = converted()
++    out["main process flag"] = (gguf("flag", is_main_process = rank == 0) is not None, converted())
++    if rank == 0:
++        open(fails, "w").close()
++    dist.barrier()
++    try:
++        gguf("broken")
++        out["broken"] = "no error"
++    except Exception as e:
++        out["broken"] = str(e)
++    dist.barrier()
++    if rank == 0:
++        os.unlink(fails)
++    dist.barrier()
++    out["after an error"] = (os.path.isfile(gguf("broken")), converted())
++
++    from transformers import AutoModelForCausalLM
++
++    # Transformers 5 saves nothing on process 1 by itself.
++    plain, own = AutoModelForCausalLM.from_pretrained(os.path.join(tmp, "base")), f"whole{rank}"
++    save.unsloth_generic_save_pretrained_merged(plain, os.path.join(tmp, own), tokenizer)
++    out["own whole model"] = sorted(os.listdir(os.path.join(tmp, own)))
++    merged = os.path.join(tmp, "merged")
++    if rank == 0:
++        model.save_pretrained(merged)
++    dist.barrier()
++    save.unsloth_generic_save_pretrained_merged(model, merged, tokenizer)
++    out["merged"] = sorted(os.listdir(merged))
++    dist.barrier()
++    out["merged gives the trained model back"] = trainable == [
++        n for n, p in model.named_parameters() if p.requires_grad
++    ]
++
++    save.require_torchao = lambda *a, **k: None
++    from unsloth import import_fixes
++
++    import_fixes.require_torchao = lambda *a, **k: None
++    save.savable_torchao_config = lambda config: config
++    save._unsloth_save_torchao_with_given_config = stand_in("torchao")
++    save.unsloth_save_pretrained_torchao(
++        model, os.path.join(tmp, "torchao"), tokenizer, torchao_config = object()
++    )
++    out["torchao"] = converted()
++    save._unsloth_save_lora_gguf = stand_in("push")
++    start = time.monotonic()
++    save.unsloth_push_to_hub_gguf(model, "someone/model", tokenizer, save_method = "lora", token = "x")
++    out["push waited"] = time.monotonic() - start >= 0.5
++    out["push"] = converted()
++    return out
++
++
++def _merged_gguf(rank, world, tmp):
++    """The real merge and export; only llama.cpp's converter and quantizer are stand-ins."""
++    error = _import_checkout_unsloth()
++    if error is not None:
++        return {"skip": error}
++    import torch.distributed as dist
++    from unsloth import save
++
++    calls = os.path.join(tmp, "calls")
++
++    def made(kind, path):
++        with open(path, "wb") as f:
++            f.write(b"GGUF")
++        with open(calls, "a") as f:
++            f.write(f"{kind}\n")
++        time.sleep(0.5)
++
++    def convert_to_gguf(model_name, input_folder, quantization_type, **kwargs):
++        assert os.path.isfile(os.path.join(input_folder, "model.safetensors"))
++        path = f"{model_name}.{quantization_type.upper()}.gguf"
++        made("convert", path)
++        return [path], False
++
++    def quantize_gguf(input_gguf, output_gguf, quant_type, **kwargs):
++        assert os.path.isfile(input_gguf)
++        made("quantize", output_gguf)
++
++    save.check_llama_cpp = lambda *a, **k: ("llama-quantize", "convert.py")
++    save._download_convert_hf_to_gguf = lambda *a, **k: ("convert.py", None, None)
++    save.convert_to_gguf, save.quantize_gguf = convert_to_gguf, quantize_gguf
++    model, tokenizer = _model(tmp)
++    dist.barrier()
++    result = save.unsloth_save_pretrained_gguf(
++        model, os.path.join(tmp, "out"), tokenizer, quantization_method = "q4_k_m"
++    )
++    dist.barrier()
++    with open(calls) as f:
++        return {
++            "result": result,
++            "exist": all(os.path.isfile(p) for p in result["gguf_files"]),
++            "calls": sorted(f.read().split()),
++            "left": sorted(f for f in os.listdir(result["gguf_directory"])),
++        }
++
++
++def _worker(rank, world, port, tmp, what):
++    os.environ.update(
++        MASTER_ADDR = "127.0.0.1",
++        MASTER_PORT = str(port),
++        RANK = str(rank),
++        WORLD_SIZE = str(world),
++        LOCAL_RANK = str(rank),
++        LOCAL_WORLD_SIZE = str(world),
++    )
++    import datetime
++
++    import torch.distributed as dist
++
++    torch.set_num_threads(2)
++    dist.init_process_group(
++        "gloo", rank = rank, world_size = world, timeout = datetime.timedelta(seconds = 60)
++    )
++    try:
++        torch.save(globals()[what](rank, world, tmp), os.path.join(tmp, f"result_{rank}.pt"))
++    finally:
++        dist.destroy_process_group()
++
++
++def _run(what):
++    ctx = multiprocessing.get_context("spawn")
++    port = _free_port()
++    with tempfile.TemporaryDirectory() as tmp:
++        _checkpoint(tmp)
++        procs = [ctx.Process(target = _worker, args = (r, 2, port, tmp, what)) for r in range(2)]
++        for p in procs:
++            p.start()
++        for p in procs:
++            p.join(600)
++        codes = [p.exitcode for p in procs]
++        for p in procs:
++            if p.is_alive():
++                p.kill()
++        assert codes == [0, 0]
++        results = [torch.load(os.path.join(tmp, f"result_{r}.pt")) for r in range(2)]
++    if "skip" in results[0]:
++        pytest.skip(f"import unsloth failed on this host: {results[0]['skip']}")
++    return results
++
++
++def test_merged_gguf_called_by_every_process():
++    first, second = _run("_merged_gguf")
++    assert first["calls"] == ["convert", "quantize"], first
++    assert first["exist"] and second["exist"]
++    assert second["result"]["gguf_files"] == first["result"]["gguf_files"]
++    assert not [f for f in first["left"] if f.endswith(".tmp") or f.startswith(".")], first["left"]
++
++
++def test_exports_under_ddp():
++    results = _run("_cases")
++    for rank, res in enumerate(results):
++        assert res["same"] == ("base-lora-f16.gguf", True, 1)
++        assert not [f for f in res["files"] if f.endswith(".tmp")], res["files"]
++        assert res["again"] == (True, 1)
++        assert res["two folders"] == (True, 2)
++        assert res["guarded"] == 1
++        assert res["main process flag"] == (rank == 0, 1)
++        assert res["after an error"] == (True, 1)
++        assert "model.safetensors" in res["own whole model"], res["own whole model"]
++        aside = [f for f in res["merged"] if f.startswith("lora_adapter_before_merge")]
++        assert aside == ["lora_adapter_before_merge"], res["merged"]
++        assert any(f.endswith(".safetensors") for f in res["merged"])
++        assert res["merged gives the trained model back"]
++        assert (res["torchao"], res["push"]) == (1, 1)
++        assert res["push waited"] == (rank == 0)  # an upload holds nobody else
++    # Process 0 had the error; the other stops too and says whose it was.
++    texts = [res["broken"] for res in results]
++    assert all("conversion failed (exit 1)" in t for t in texts), texts
++    assert "failed on process 0" in texts[1] and "failed on process" not in texts[0], texts
++
++
++class _Store(dict):
++    def add(self, key, n):
++        self[key] = self.get(key, 0) + n
++        return self[key]
++
++    def set(self, key, value):
++        self[key] = value.encode() if isinstance(value, str) else value
++
++    def check(self, keys):
++        return all(k in self for k in keys)
++
++
++def test_a_writer_that_was_killed_does_not_leave_the_others_waiting(monkeypatch):
++    from types import SimpleNamespace
++
++    from unsloth.models import ddp_export, tp_replica
++
++    store, dist = _Store(), SimpleNamespace(get_world_size = lambda: 2, get_rank = lambda: 1)
++    monkeypatch.setattr(tp_replica, "_dist", lambda: dist)
++    monkeypatch.setattr(tp_replica, "_store", lambda: store)
++    monkeypatch.setattr(ddp_export, "_alive", lambda pid: False)
++    monkeypatch.setattr(ddp_export, "_SEEN", {})
++    monkeypatch.setattr(ddp_export, "_GRACE_SECONDS", 0.1)
++    monkeypatch.setattr(ddp_export, "_write", lambda *a: "written")
++    assert ddp_export.export_once("folder", "save", None) == "written"
++    monkeypatch.setattr(ddp_export, "_SEEN", {})  # now as the second process
++    with pytest.raises(RuntimeError, match = "has ended before it finished"):
++        ddp_export.export_once("folder", "save", None)
++
++
++def test_waiting_for_a_long_export_says_so_once_and_has_no_time_limit(monkeypatch, capsys):
++    import threading
++
++    from unsloth.models import _store_codec, ddp_export
++
++    store = _Store()
++    store.set("x/writer", '{"rank": 0, "pid": %d}' % os.getpid())
++    monkeypatch.setattr(ddp_export, "_SAY_AFTER_SECONDS", 0.2)
++    late = threading.Timer(2.0, store.set, ("x/result", _store_codec.encode(("ok", "file"))))
++    late.start()
++    assert ddp_export._wait(store, "x", "save", "folder") == "file"
++    assert capsys.readouterr().out.count("waiting for process 0, which writes folder") == 1
+diff --git a/unsloth/models/ddp_export.py b/unsloth/models/ddp_export.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..e2b7d4bd55e68fe64066319e537b3e70376ad512
+--- /dev/null
++++ b/unsloth/models/ddp_export.py
+@@ -0,0 +1,157 @@
++# SPDX-License-Identifier: AGPL-3.0-only
++# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
++
++"""Exports under DDP and context parallel, where every process holds the whole model.
++
++Process 0 writes. The others that ask for the same folder wait, and get its result or its error. Process 0 waits for
++nobody, so `if rank == 0: model.save_pretrained_gguf(...)` works. A folder process 0 does not ask for within
++_GRACE_SECONDS is written by the first process that does."""
++
++import contextlib
++import hashlib
++import json
++import os
++import socket
++import time
++
++from . import _store_codec
++
++_SEEN = {}  # export and folder -> the last one this process wrote or waited for
++_GRACE_SECONDS = 10.0
++_READERS_SECONDS = 30.0
++_SAY_AFTER_SECONDS = 60.0
++
++
++def _identity(target, what):
++    """Two machines writing the same path may have a disk each."""
++    return [what, socket.gethostname(), os.path.realpath(os.path.abspath(os.fspath(target)))]
++
++
++def _alive(pid):
++    try:
++        import psutil
++        return psutil.pid_exists(pid)
++    except Exception:
++        return True
++
++
++@contextlib.contextmanager
++def _transformers_writes_here(rank):
++    """Transformers 5 saves on process 0 only, without a word on the others."""
++    from transformers import PreTrainedModel
++
++    name = "should_save_on_this_rank"
++    if rank == 0 or not hasattr(PreTrainedModel, name):
++        yield
++        return
++    own = PreTrainedModel.__dict__.get(name)
++    setattr(PreTrainedModel, name, lambda self, is_main_process: is_main_process)
++    try:
++        yield
++    finally:
++        if own is None:
++            delattr(PreTrainedModel, name)
++        else:
++            setattr(PreTrainedModel, name, own)
++
++
++def _write(store, base, what, call, model):
++    from . import tp_replica
++    from .qat_expert_stacks import bake_out_of_place
++
++    payload = ("error", "it did not finish")
++    # The replicas that wait keep their model, so this one gets its own back after an export that changes it.
++    kept = tp_replica._keep_tree(model)
++    tp_replica._ACTIVE.append(what)
++    try:
++        with bake_out_of_place(), _transformers_writes_here(tp_replica._rank()):
++            result = call()
++        payload = ("ok", result)
++        return result
++    except BaseException as error:
++        payload = ("error", f"{type(error).__name__}: {error}")
++        raise
++    finally:
++        tp_replica._ACTIVE.pop()
++        tp_replica._restore_tree(kept)
++        try:
++            store.set(base + "/result", _store_codec.encode(payload))
++            # This process may hold the store and exit now: let those who already wait read the result first.
++            waiting, deadline = store.add(base + "/waiting", 0), time.monotonic() + _READERS_SECONDS
++            while store.add(base + "/read", 0) < waiting and time.monotonic() < deadline:
++                time.sleep(0.05)
++        except Exception:
++            pass
++
++
++def _wait(store, base, what, target):
++    """No time limit while the writer lives: merging and converting a large model takes long."""
++    store.add(base + "/waiting", 1)
++    pause, writer, say_at = 0.05, None, time.monotonic() + _SAY_AFTER_SECONDS
++    while not store.check([base + "/result"]):
++        if writer is None and store.check([base + "/writer"]):
++            writer = json.loads(bytes(store.get(base + "/writer")))
++        if writer is not None and not _alive(writer["pid"]):
++            time.sleep(1.0)  # it may have left its result as its last act
++            if store.check([base + "/result"]):
++                break
++            raise RuntimeError(
++                f"Unsloth: `{what}` runs on one process for all, and process {writer['rank']}, which was writing the "
++                "files, has ended before it finished. Look at its output for the reason."
++            )
++        if writer is not None and time.monotonic() > say_at:
++            print(
++                f"Unsloth: waiting for process {writer['rank']}, which writes {target}.", flush = True
++            )
++            say_at = float("inf")
++        time.sleep(pause)
++        pause = min(pause * 1.5, 1.0)
++    payload = _store_codec.decode(store.get(base + "/result"))
++    writer = writer or json.loads(bytes(store.get(base + "/writer")))
++    store.add(base + "/read", 1)
++    if payload[0] != "ok":
++        raise RuntimeError(f"Unsloth: `{what}` failed on process {writer['rank']}: {payload[1]}")
++    return payload[1]
++
++
++def export_once(
++    target,
++    what,
++    call,
++    model = None,
++):
++    """Runs `call` on one process that asks for `target`; the others that ask for it return its result."""
++    from . import tp_replica
++
++    dist = tp_replica._dist()
++    if tp_replica._ACTIVE or dist is None or dist.get_world_size() == 1:
++        return call()
++    store = tp_replica._store()
++    if store is None:
++        return tp_replica.tp_world_push(what, call)
++    name = hashlib.sha256(json.dumps(_identity(target, what)).encode()).hexdigest()[:24]
++    root = f"unsloth_export/{name}"
++    try:
++        seen, latest = _SEEN.get(name, 0), store.add(root + "/latest", 0)
++        deadline = time.monotonic() + (_GRACE_SECONDS if dist.get_rank() else 0)
++        while latest <= seen and time.monotonic() < deadline:
++            time.sleep(0.05)
++            latest = store.add(root + "/latest", 0)
++        turn = latest if latest > seen else seen + 1
++        base = f"{root}/{turn}"
++        mine = latest <= seen and store.add(base + "/claim", 1) == 1
++        if mine:
++            store.set(base + "/writer", json.dumps({"rank": dist.get_rank(), "pid": os.getpid()}))
++            store.add(root + "/latest", 1)
++    except Exception:
++        # The process that held the store has left, so nobody else is exporting with us.
++        return call()
++    _SEEN[name] = turn
++    if mine:
++        if dist.get_rank():
++            print(
++                f"Unsloth: process {dist.get_rank()} writes {target} itself: process 0 did not ask for that folder "
++                f"within {_GRACE_SECONDS:.0f} seconds."
++            )
++        return _write(store, base, what, call, model)
++    return _wait(store, base, what, target)
+diff --git a/unsloth/save.py b/unsloth/save.py
+index c4cd811be8b1dd6c628550b3ea61392412171474..7c158ee6e520c935d57a8e498b75134f16b80dd0 100644
+--- a/unsloth/save.py
++++ b/unsloth/save.py
+@@ -1455,6 +1455,9 @@ def _mtp_head_tensor_names(model):
+ 
+ 
+ def _is_main_rank():
++    from .models.tp_replica import _ACTIVE
++    if _ACTIVE:  # this process writes for all, under DDP whichever came first
++        return True
+     try:
+         import torch.distributed as dist
+         return not (dist.is_available() and dist.is_initialized()) or dist.get_rank() == 0
+@@ -5932,6 +5935,30 @@ def _assert_merge_has_adapter_layers(model):
+         )
+ 
+ 
++def _ddp_export_once(method):
++    """Plain DDP: rank 0 alone uploads and nobody waits; one process writes a local folder for all that ask for it."""
++
++    def decorate(fn):
++        @functools.wraps(fn)
++        def wrapper(self, *args, **kwargs):
++            # merged_4bit merges into the live model, so every replica must run it.
++            if _holds_whole_replica(self) and _is_in_place_merge(fn, (self, *args), kwargs) is None:
++                arguments = _fsdp2_save_arguments(fn, self, args, kwargs)
++                if method.startswith("push_to_hub") or arguments.get("push_to_hub"):
++                    from .models.tp_replica import tp_world_push
++                    return tp_world_push(method, lambda: fn(self, *args, **kwargs))
++                target = arguments.get("save_directory")
++                # is_main_process = False returns without files, so that call must not stand for the others.
++                if target is not None and arguments.get("is_main_process", True):
++                    from .models.ddp_export import export_once
++                    return export_once(target, method, lambda: fn(self, *args, **kwargs), self)
++            return fn(self, *args, **kwargs)
++
++        return wrapper
++
++    return decorate
++
++
+ def _fsdp2_export_on_rank0(
+     method,
+     adapter_only = None,
+@@ -6023,6 +6050,7 @@ _GGUF_PACKED_STATE_DICT_REFUSAL = (
+ 
+ 
+ @_model_parallel_refuses_save("save_pretrained_gguf")
++@_ddp_export_once("save_pretrained_gguf")
+ @_fsdp2_export_on_rank0("save_pretrained_gguf", adapter_only = _gguf_lora_only)
+ @_normalize_tied_weights_keys_for_save
+ @_adapter_returns_if_no_weights_were_saved
+@@ -7128,28 +7156,8 @@ def _defer_to_main_process(is_main_process, model = None):
+     return not fsdp2_gather_active()
+ 
+ 
+-def _ddp_push_on_rank0(method):
+-    """Plain DDP Hub upload: rank 0 alone merges and uploads; the others return None without waiting."""
+-
+-    def decorate(fn):
+-        @functools.wraps(fn)
+-        def wrapper(self, *args, **kwargs):
+-            # merged_4bit merges into the live model, so every replica must run it.
+-            if (
+-                _plain_data_parallel_push(self, method, fn, args, kwargs)
+-                and _is_in_place_merge(fn, (self, *args), kwargs) is None
+-            ):
+-                from .models.tp_replica import tp_world_push
+-                return tp_world_push(method, lambda: fn(self, *args, **kwargs))
+-            return fn(self, *args, **kwargs)
+-
+-        return wrapper
+-
+-    return decorate
+-
+-
+ @_model_parallel_refuses_save("push_to_hub_gguf")
+-@_ddp_push_on_rank0("push_to_hub")
++@_ddp_export_once("push_to_hub_gguf")
+ @_fsdp2_export_on_rank0("push_to_hub_gguf", adapter_only = _gguf_lora_only)
+ def unsloth_push_to_hub_gguf(
+     self,
+@@ -10322,8 +10330,8 @@ def _fsdp2_world():
+     return dist.get_world_size() if dist.is_available() and dist.is_initialized() else 1
+ 
+ 
+-def _plain_data_parallel_push(model, method, fn, args, kwargs):
+-    """Plain DDP Hub upload: weights are identical on every rank, so rank 0 alone uploads."""
++def _holds_whole_replica(model):
++    """Plain DDP / context parallel: this process holds the whole model, as every other one does."""
+     import torch.distributed as dist
+ 
+     if not (dist.is_available() and dist.is_initialized() and dist.get_world_size() > 1):
+@@ -10332,12 +10340,14 @@ def _plain_data_parallel_push(model, method, fn, args, kwargs):
+         return False
+     from .models.fsdp2_save import fsdp2_units
+ 
+-    if fsdp2_units(model):
+-        return False
+-    if _is_fsdp1(model):
+-        return False
+-    return method == "push_to_hub" or bool(
+-        _fsdp2_save_arguments(fn, model, args, kwargs).get("push_to_hub")
++    return not fsdp2_units(model) and not _is_fsdp1(model)
++
++
++def _plain_data_parallel_push(model, method, fn, args, kwargs):
++    """Plain DDP Hub upload: weights are identical on every rank, so rank 0 alone uploads."""
++    return _holds_whole_replica(model) and (
++        method == "push_to_hub"
++        or bool(_fsdp2_save_arguments(fn, model, args, kwargs).get("push_to_hub"))
+     )
+ 
+ 
+@@ -10385,7 +10395,7 @@ def _fsdp2_merged_gather_options(model, args, kwargs):
+ 
+ 
+ @_model_parallel_refuses_save("save_pretrained_merged")
+-@_ddp_push_on_rank0("save_pretrained")
++@_ddp_export_once("save_pretrained_merged")
+ @_fsdp2_collective_save(
+     lambda self, args, kwargs: isinstance(self, PeftModel)
+     and _is_adapter_save_method(_merged_save_method(args, kwargs)),
+@@ -10564,7 +10574,7 @@ def unsloth_generic_save_pretrained_merged(
+ 
+ # Every rank must call it; rank 0 gathers, merges and uploads.
+ @_model_parallel_refuses_save("push_to_hub_merged")
+-@_ddp_push_on_rank0("push_to_hub")
++@_ddp_export_once("push_to_hub_merged")
+ @_fsdp2_collective_save(
+     lambda self, args, kwargs: isinstance(self, PeftModel)
+     and _is_adapter_save_method(_merged_save_method(args, kwargs)),
+@@ -12181,6 +12191,7 @@ def _write_executorch_export_config(
+ 
+ 
+ @_model_parallel_refuses_save("save_pretrained_torchao")
++@_ddp_export_once("save_pretrained_torchao")
+ @_fsdp2_export_on_rank0("save_pretrained_torchao", gather_options = _torchao_gather_options)
+ def unsloth_save_pretrained_torchao(
+     self,
