@@ -10,6 +10,7 @@ import {
   type StoryChoices,
   looksLikeStory,
   readStory,
+  storyWayFor,
 } from "../src/features/audio/story/story-text.ts";
 
 const said = (story: Story) =>
@@ -227,6 +228,20 @@ test("offers the page for stories only", () => {
     ["word ".repeat(200), true],
   ] as const)
     assert.equal(looksLikeStory(text), wanted, text.slice(0, 30));
+});
+
+test("routes scripts to podcast and narrative dialogue to story", () => {
+  assert.equal(storyWayFor("Sam: Welcome back.\nMina: Good to be here."), "podcast");
+  const longPodcast = Array.from(
+    { length: 25 },
+    (_, i) =>
+      `${i % 2 ? "Mina" : "Sam"}: We are recording episode ten of our podcast right now.`,
+  ).join("\n");
+  assert.ok(longPodcast.length > 900);
+  assert.equal(storyWayFor(longPodcast), "podcast");
+  assert.equal(storyWayFor(`"Go," said Iris.\n"No," said Walter.`), "story");
+  assert.equal(storyWayFor("word ".repeat(200)), "story");
+  assert.equal(storyWayFor("hi there"), null);
 });
 
 test("a book is read at once", () => {

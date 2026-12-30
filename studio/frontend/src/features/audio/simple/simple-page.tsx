@@ -23,7 +23,7 @@ import { SelectedClips, resetSimpleFilter, useSimpleFilter } from "./filter";
 import { toolOf } from "./jobs";
 import { LINK, LoadFailed, PAGE_TITLE, SOFT } from "./look";
 import { Player } from "./player";
-import { type PageTool, pairOf, tabOf } from "./tools";
+import { type PageTool, clipGroupOf, tabOf } from "./tools";
 import "./simple.css";
 
 const HEADS: Record<
@@ -36,7 +36,7 @@ const HEADS: Record<
     list: "your clips",
   },
   clone: {
-    title: "Text to speech",
+    title: "Clone a voice",
     line: "Say anything in the voice from your recording.",
     list: "your clips",
   },
@@ -100,6 +100,7 @@ export function SimplePage({
   tool,
   favorite = false,
   tools,
+  intent,
   box,
   below,
   items,
@@ -117,6 +118,7 @@ export function SimplePage({
   tool: PageTool;
   favorite?: boolean;
   tools: ReactNode;
+  intent?: ReactNode;
   box: ReactNode;
   below?: ReactNode;
   items: readonly LibraryItem[];
@@ -133,7 +135,7 @@ export function SimplePage({
   const { title, line, list } = HEADS[changing ? "change" : tool];
   const all = useLibraryStore((state) => state.items);
   const status = useLibraryStore((state) => state.status);
-  const place = pairOf(tool) ? tabOf(tool) : tool;
+  const place = clipGroupOf(tool);
   const listed = tool !== "voices" && tool !== "transcribe";
   const every = useSimpleFilter((state) => state.every) || favorite;
   const sort = useCreateView((state) => state.sorts.audio);
@@ -145,12 +147,11 @@ export function SimplePage({
   const made = useMemo(() => {
     if (!listed) return [];
     if (every) return items;
-    const listOf = (by: PageTool) => (by === "design" ? by : tabOf(by));
     return items.filter((item) => {
       const by = toolOf(item);
-      return by !== null && listOf(by) === listOf(tool);
+      return by !== null && clipGroupOf(by) === place;
     });
-  }, [items, tool, listed, every]);
+  }, [items, place, listed, every]);
   const mine = useMemo(() => {
     const kept = starred
       ? made.filter((item) => members(item, all).some(({ id }) => favorites.has(id)))
@@ -226,7 +227,7 @@ export function SimplePage({
         )}
       >
         <div
-          key={changing ? "change" : place}
+          key={tabOf(tool)}
           className={cn(
             "simple-in @container/list mx-auto grid w-full max-w-[calc(47rem*var(--ui-space-scale,1))] content-start gap-7 px-5 pb-36 md:max-w-[calc(48.5rem*var(--ui-space-scale,1))] md:px-8 pt-[clamp(1.25rem,5.5vh,3.75rem)]",
           )}
@@ -245,7 +246,10 @@ export function SimplePage({
               )}
             </p>
           </header>
-          {box}
+          <div className="grid grid-cols-1 gap-3.5">
+            {box}
+            {tool !== "voices" && intent}
+          </div>
           {below}
           {open && !rowOf && details}
           {listed && (

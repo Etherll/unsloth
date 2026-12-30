@@ -792,14 +792,29 @@ export function readStory(source: string, choices: StoryChoices = {}, added: rea
 
 const LONG = 900;
 
-export function looksLikeStory(text: string): boolean {
-  if (text.trim().length > LONG) return true;
-  if (!/[“”«»„"「:‘'—–]/.test(text)) return false;
-  const { cast, chapters, script } = readStory(text);
+export function storyWayFor(text: string): "podcast" | "story" | null {
+  const isLong = text.trim().length > LONG;
+  if (!/[“”«»„"「:‘'—–]/.test(text)) return isLong ? "story" : null;
+  let sample = text;
+  if (isLong && text.length > 8000) {
+    const cut = text.lastIndexOf("\n", 8000);
+    sample = cut > 0 ? text.slice(0, cut) : text.slice(0, 8000);
+  }
+  const { cast, chapters, script } = readStory(sample);
+  if (script && cast.length >= 2) return "podcast";
+  if (isLong) return "story";
   const people = cast.filter(({ id }) => id !== NARRATOR);
-  if (people.length >= 2 || (script && cast.length >= 2)) return true;
+  if (people.length >= 2) return "story";
   const named = people.some(({ name }) => name !== SOMEONE);
-  return (
-    named && cast.length >= 2 && chapters.some(({ paragraphs }) => paragraphs.some(({ spans }) => spans.some(({ said }) => said)))
-  );
+  return named &&
+    cast.length >= 2 &&
+    chapters.some(({ paragraphs }) =>
+      paragraphs.some(({ spans }) => spans.some(({ said }) => said)),
+    )
+    ? "story"
+    : null;
+}
+
+export function looksLikeStory(text: string): boolean {
+  return storyWayFor(text) !== null;
 }
