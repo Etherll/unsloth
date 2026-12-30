@@ -124,7 +124,7 @@ def _cp_router_aux_formed(q) -> bool:
         and q.family in CP_ROUTER_AUX_FAMILIES
         and q.cp_backend == "ulysses"
         and q.tp == 1
-        and q.pp == 1
+        and (q.pp == 1 or q.pp_schedule != "interleaved1f1b")
     )
 
 
@@ -134,16 +134,14 @@ OWN_MUONS = ("muon", "unslothmuon", "muon_8bit", "unslothmuon_8bit")
 RULES = (
     Rule(
         "cp x pp",
-        "context parallel inside pipeline stages for custom trainers, with FSDP2, the ring backend, linear attention "
-        "hybrids, the MoE router auxiliary loss or an interleaved schedule",
+        "context parallel inside pipeline stages for custom trainers, with FSDP2, the ring backend or an "
+        "interleaved schedule",
         lambda q: q.cp > 1
         and q.pp > 1
         and (
             q.trainer == "other"
             or q.fsdp2
             or q.cp_backend == "ring"
-            or q.hybrid
-            or (q.moe and q.router_aux_loss)
             or q.pp_schedule == "interleaved1f1b"
         ),
         "each cp rank's shard of the rows runs through its own pipeline with Ulysses in every stage; these paths are "
@@ -2090,15 +2088,26 @@ _CP_PP_RL_MATCH = {
 }
 _LEGACY_CELLS = (
     Cell(
-        "pp x cp Ulysses on MoE models without the router auxiliary loss, eager",
+        "pp x cp Ulysses on MoE models, eager",
         {
             **_CP_PP_MATCH,
             "trainer": ("sft", "trainer", "dpo"),
-            "family": ("qwen3_moe", "mixtral", "olmoe", "qwen2_moe", "ernie4_5_moe"),
-            "mode": ("lora",),
+            "family": (
+                "qwen3_moe",
+                "mixtral",
+                "olmoe",
+                "qwen2_moe",
+                "ernie4_5_moe",
+                "qwen3_5_moe",
+                "qwen4_exp",
+                "qwen4_moe",
+            ),
+            "hybrid": (False, True),
+            "multimodal": (False, True),
+            "mode": ("lora", "lora+experts"),
             "loss": ("standard", "fused_rl"),
             "moe": (True,),
-            "router_aux_loss": (False,),
+            "router_aux_loss": (False, True),
             "packing": (False,),
             "dp": _ONE,
             "tp": _ONE,

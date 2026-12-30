@@ -64,14 +64,31 @@ def test_cp_x_pp_sft_matches_one_process(kind, family, tmp_path):
     )
 
 
+_HYBRID_MOE = ("qwen3_5_moe", "qwen4_exp", "qwen4_moe")  # linear attention, n-gram tables
+
+
 @pytest.mark.parametrize("trainer", ["sft", "dpo"])
-@pytest.mark.parametrize("family", MOE)
-def test_cp_x_pp_moe_matches_one_process(family, trainer, tmp_path):
-    # Without the router auxiliary loss, whose statistics the stages do not add up over the shards yet.
+@pytest.mark.parametrize(
+    "family, coef",
+    [
+        *((family, 0.5) for family in (*MOE, *_HYBRID_MOE) if family != "ernie4_5_moe"),
+        ("ernie4_5_moe", 0.0),  # context parallel forms no router loss for it
+        ("qwen4_moe", 0.0),
+    ],
+)
+def test_cp_x_pp_moe_matches_one_process(family, coef, trainer, tmp_path):
+    """The router auxiliary loss is a product of whole-batch means: over the shards, stages and micro-batches."""
     pytest.importorskip("trl")
-    checkpoint(family, str(tmp_path / "model"))
     path = str(tmp_path / "model")
-    kw = dict(trainer = trainer, args = dict(router_aux_loss_coef = 0.0))
+    if family in _HYBRID_MOE:
+        pytest.importorskip(f"transformers.models.{family}")
+        from test_pp_moe_families_gloo import _save
+
+        _save(family, path)
+        open(os.path.join(path, "words"), "w").close()
+    else:
+        checkpoint(family, path)
+    kw = dict(trainer = trainer, eval = trainer == "sft", args = dict(router_aux_loss_coef = coef))
     [one] = train(str(tmp_path), "one", path, **kw)
     four = train(str(tmp_path), "four", path, "pp=2,cp=2", 4, **kw)
     _engaged(four)

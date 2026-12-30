@@ -1514,9 +1514,20 @@ class ContextParallelManager:
         }
         self._ulysses_shard(batch)
         self._clear_real_tokens()
-        batch["attention_mask"] = None  # right padding only (checked): attention never reads it
+        # Right padding only (checked): attention never reads the mask.
+        batch["attention_mask"] = self.full_attention_mask = None
         rest = {k: v for k, v in kwargs.items() if k not in names}
+        if rest.get("ple_input_ids") is not None:
+            # Qwen4's multimodal class embeds first and hands its n-gram table the token ids apart.
+            local = batch["input_ids"].shape[1]
+            rest["ple_input_ids"] = self._own_shard(rest["ple_input_ids"], local)
         return {**rest, **{k: v for k, v in batch.items() if v is not None}}, state
+
+    def _own_shard(self, rows, local):
+        """This rank's `local` columns of whole [batch, seq] rows, zeros where context parallel appended tokens."""
+        rows = torch.nn.functional.pad(rows, (0, local * self.size - rows.shape[1]))
+        start = self.mesh.get_local_rank() * local
+        return rows[:, start : start + local].contiguous()
 
     @contextlib.contextmanager
     def stage_scope(self, state: dict, start: int, rows: int) -> Iterator[None]:
@@ -1533,14 +1544,27 @@ class ContextParallelManager:
             self.packed_seq_lengths = self.full_position_ids = None
 
     @contextlib.contextmanager
-    def stage_batch(self, inputs: dict, rows: int) -> Iterator[None]:
+    def stage_batch(
+        self,
+        inputs: dict,
+        rows: int,
+        real_tokens: Optional[str] = None,
+    ) -> Iterator[None]:
         """One pipeline step's batch (PipelineParallel.step), cut in place to this rank's shard while its forward and
-        backward run. The schedule splits it into micro-batches of `rows` rows, which all count positions from 0."""
+        backward run. The schedule splits it into micro-batches of `rows` rows, which all count positions from 0.
+        `real_tokens`: the key under which the stages want the mask of real tokens (the router auxiliary loss)."""
         inputs.pop("packed_seq_lengths", None)
+        real = inputs.pop(real_tokens, None)
+        if real_tokens is not None and real is None:
+            real = inputs.get("attention_mask")
+            real = torch.ones_like(inputs["input_ids"]) if real is None else real
         with self.apply(inputs):
+            if real is not None:
+                inputs[real_tokens] = self._own_shard(real, inputs["input_ids"].shape[1])
             inputs.pop(
                 "attention_mask", None
             )  # right padding only (checked): attention never reads it
+            self.full_attention_mask = None  # one mask per micro-batch, which no real token needs
             self.full_position_ids = self.full_position_ids[:rows]
             yield
 
@@ -2316,11 +2340,15 @@ def _ngram_table_blocker(config) -> Optional[str]:
     return None
 
 
-def _ngram_tables_take_a_shard(model) -> bool:
-    """Whether every n-gram table layer gets the tokens before its shard."""
+def _ngram_tables_take_a_shard(model, stage = False) -> bool:
+    """Whether every n-gram table layer gets the tokens before its shard. A pipeline `stage` may hold none."""
     if any(is_deepseek_v41_text_model(m) for m in _modules(model)):
         return True
     tables = [m for m in _modules(model) if type(m).__name__.endswith("PLELayer")]
+    if stage and not tables:
+        config = getattr(model, "config", None)
+        text = getattr(config, "text_config", None) or config
+        return getattr(text, "model_type", None) in QWEN4_MODEL_TYPES
     return bool(tables) and all(is_ulysses_qwen4_table_layer(m) for m in tables)
 
 
@@ -2334,10 +2362,11 @@ def _check_cp_model(
     backend: str,
     allow_hybrids: bool = True,
     tp: int = 1,
+    stage: bool = False,
 ) -> None:
     model_config = getattr(model, "config", None)
     table = _ngram_table_blocker(model_config)
-    if table is not None and not _ngram_tables_take_a_shard(model):
+    if table is not None and not _ngram_tables_take_a_shard(model, stage):
         raise NotImplementedError(
             f"Unsloth: context parallelism does not support n-gram lookup tables ({table}): their hashes read "
             "the tokens before each position, which a sequence shard boundary would cut off."

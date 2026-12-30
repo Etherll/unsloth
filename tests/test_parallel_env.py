@@ -563,9 +563,9 @@ def test_tensor_parallel_alone_keeps_what_tp_native_supports():
         (dict(pp = 2, cp = 2, dp = 2, fsdp2 = True), "cp x pp", "SFT, DPO or GRPO with UNSLOTH_FSDP2=0"),
         (dict(pp = 2, cp = 2, cp_backend = "ring"), "cp x pp", "SFT, DPO or GRPO with UNSLOTH_FSDP2=0"),
         (
-            dict(pp = 2, cp = 2, moe = True, router_aux_loss = True),
-            "cp x pp",
-            "SFT, DPO or GRPO with UNSLOTH_FSDP2=0",
+            dict(pp = 2, cp = 2, cp_backend = "ulysses", moe = True, router_aux_loss = True, trainer = "grpo"),
+            "MoE x pp / cp",
+            "router_aux_loss_coef = 0.0",
         ),
         (dict(tp = 2, cp = 2, cp_backend = "ring"), "cp x tp", "cp_backend=ulysses"),
         (dict(tp = 2, cp = 2, cp_backend = "ulysses", hybrid = True), "cp x tp", "drop tp"),

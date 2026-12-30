@@ -690,10 +690,6 @@ class PipelineDriver:
         cp = self.stage.cp if cache is None and not use_cache else None
         whole, shard = ids.shape[1], None
         if cp is not None:
-            if embeds is not None or routers:
-                raise NotImplementedError(
-                    "Unsloth: context parallel over pipeline stages takes token ids and no router auxiliary loss."
-                )
             with self._real_world():
                 kwargs, shard = cp.shard_decoder_batch(
                     {k: v for k, v in kwargs.items() if k not in _PACKED_AGAIN}
@@ -765,10 +761,15 @@ class PipelineDriver:
         ]
         if shard is not None:
             from ..context_parallel import gather_sequence
+
             with self._real_world():
-                joined[0] = gather_sequence(joined[0], cp)
+                joined = [
+                    gather_sequence(t if i == 0 else t.reshape(rows, seq, -1), cp)
+                    for i, t in enumerate(joined)
+                ]
             if joined[0].shape[1] != whole:
-                joined[0] = joined[0][:, :whole].clone()
+                joined = [t[:, :whole].clone() for t in joined]
+            joined[1:] = [t.reshape(rows * whole, -1) for t in joined[1:]]
         return self._output(
             outputs[0],
             joined[0],
@@ -1477,7 +1478,7 @@ def _share_rows(trainer, stage, driver):
     from ..context_parallel import _broadcast_from_group_root, _check_cp_model
 
     cp = stage.cp
-    _check_cp_model(stage.model, cp.size, cp.backend, allow_hybrids = False)
+    _check_cp_model(stage.model, cp.size, cp.backend, allow_hybrids = False, stage = True)
     unwrap = getattr(getattr(trainer, "accelerator", None), "unwrap_model", None)
     for module in (trainer.model, unwrap(trainer.model) if unwrap else trainer.model):
         module._unsloth_seq_packing_grad_ok = False

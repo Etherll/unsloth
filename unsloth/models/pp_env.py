@@ -151,9 +151,8 @@ def pipeline_parallel_env_apply(model, layout):
     if layout.dp > 1 and not layout.fsdp2:
         from .tp_env import _broadcast_trainable
 
-        dp_mesh = (
-            layout.data_mesh
-        )  # the replicas that read other rows (context parallel peers share theirs)
+        # The replicas that read other rows: context parallel peers share theirs.
+        dp_mesh = layout.data_mesh
         _broadcast_trainable(model, dp_mesh)  # DDP's start: dp rank 0's adapter on every replica
         stage.ddp_mesh = dp_mesh
         from .ep_native import ep_env_apply, ep_env_size
@@ -173,6 +172,8 @@ def pipeline_parallel_env_apply(model, layout):
 def _attach_context_parallel(stage, layout):
     """Context parallel inside every stage: the pp ranks of one cp shard form a pipeline over seq / cp tokens of the
     same rows, and the attention of each stage's layers exchanges heads for tokens with its cp peers."""
+    import torch.distributed as dist
+
     from ..context_parallel import (
         ContextParallelManager,
         _check_cp_model,
@@ -187,12 +188,21 @@ def _attach_context_parallel(stage, layout):
             f"Unsloth: {layout.env_vars}: context parallel inside pipeline stages runs the ulysses backend with "
             f"replicated data parallel ranks (UNSLOTH_FSDP2=0).{_hint()}"
         )
-    _check_cp_model(stage.model, layout.cp, backend, tp = layout.tp)
+    error = None
+    try:
+        _check_cp_model(stage.model, layout.cp, backend, tp = layout.tp, stage = True)
+    except NotImplementedError as exc:
+        error = str(exc)
+    # One stage may hold a layer the others do not: every rank stops, or none.
+    errors = [None] * dist.get_world_size()
+    dist.all_gather_object(errors, error)
+    for error in filter(None, errors):
+        raise NotImplementedError(error)
     apply_ulysses_graph_register_env(ulysses = True)
     manager = ContextParallelManager(layout.cp, backend, layout = layout)
     manager.attach_attention_hooks(stage.model)
     _broadcast_trainable(stage.model, layout.cp_mesh)
-    stage.cp, stage.sync_mesh = manager, layout.dp_mesh
+    stage.cp, stage.sync_mesh, stage.ctx.shards = manager, layout.dp_mesh, manager.group
 
 
 @functools.lru_cache(maxsize = None)

@@ -52,12 +52,18 @@ assert os.path.realpath(unsloth.__file__).startswith(os.path.realpath(os.environ
 four, gpu = cfg.get("four", False), torch.cuda.is_available()
 exchanges = []
 if "cp=" in os.environ.get("UNSLOTH_PARALLEL", ""):
-    from unsloth.utils import ulysses_hybrid
-    exchange = ulysses_hybrid._ulysses_hf_attention
-    def counted(*args, **kwargs):
-        exchanges.append(1)
-        return exchange(*args, **kwargs)
-    ulysses_hybrid._ulysses_hf_attention = counted
+    from unsloth.utils import ulysses_hybrid, ulysses_qwen4
+    def counted(exchange):
+        def call(*args, **kwargs):
+            exchanges.append(1)
+            return exchange(*args, **kwargs)
+        return call
+    for owner, name in (
+        (ulysses_hybrid, "_ulysses_hf_attention"),
+        (ulysses_hybrid, "ulysses_gated_delta_forward"),
+        (ulysses_qwen4, "ulysses_qwen4_attention_forward"),
+    ):
+        setattr(owner, name, counted(getattr(owner, name)))
     if hasattr(unsloth._cpu_init, "_refuse_cpu_cp"):  # CPU ranks stand in for GPUs here
         unsloth._cpu_init._refuse_cpu_cp = lambda *args, **kwargs: None
 if four and not gpu:
