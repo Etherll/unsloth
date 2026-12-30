@@ -1,0 +1,6 @@
+tests/python/test_loader_resolution_reporting.py
+tests/studio/test_audio_snapshot_download_targets.py
+tests/studio/test_spark_tts_bicodec_handoff.py
+tests/studio/test_spark_tts_tokenizer_subfolder.py
+tests/test_bnb_auto_offload.py
+tests/test_python39_compatibility.py
