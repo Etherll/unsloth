@@ -1,0 +1,43 @@
+name: Release smoke new parts
+'on':
+  push:
+    branches:
+    - release-smoke-macab-1231002427
+permissions:
+  contents: read
+jobs:
+  macab-mac:
+    name: macab-mac
+    runs-on: macos-15
+    timeout-minutes: 170
+    env:
+      GH_TOKEN: ''
+      PYTHONUTF8: '1'
+      UNSLOTH_SKIP_AUTOSTART: '1'
+    steps:
+    - uses: actions/checkout@v6
+      with:
+        persist-credentials: false
+    - uses: actions/setup-python@v6
+      with:
+        python-version: '3.12'
+    - shell: bash
+      run: 'python -m http.server 18978 --bind 127.0.0.1 --directory wheels > http.log 2>&1 &
+
+        sleep 2; set +e; set -o pipefail; R=$RUNNER_TEMP; export UNSLOTH_NO_TORCH=1; df -h / | tail -1
+
+        one() { [ -z "$5" ] || export UV_FIND_LINKS=$5; curl -fsSL -o i_$1.sh "$4"; printf "$3" > c_$1.txt; UNSLOTH_HOME=$R/$1 UV_CONSTRAINT=$PWD/c_$1.txt sh i_$1.sh > inst_$1.log 2>&1 < /dev/null; echo "FIRST6 INSTALL $1 $?"; }
+
+        one v18 x ''unsloth==2026.12.18\nunsloth_zoo==2026.12.15\n'' https://raw.githubusercontent.com/unslothai/unsloth/v0.1.944-beta/install.sh ''''
+
+        one new x ''unsloth==2026.12.19\n'' https://raw.githubusercontent.com/unslothai/unsloth/df9043655c10cbe3e2b992dba265e39c05e46217/install.sh http://127.0.0.1:18978/
+
+        $R/new/studio/unsloth_studio/bin/python -u macab.py $R $R/w 2>&1 | tee api.log; a=$?; cp $R/w/*.log . ; exit $a'
+    - uses: actions/upload-artifact@v6
+      if: always()
+      with:
+        name: macab-mac
+        path: '*.log
+
+          shots'
+        retention-days: 3
