@@ -2611,21 +2611,42 @@ CELLS = (
 )
 
 
+def _settled_cp_backend(
+    layout,
+    model,
+    args,
+    size,
+    cp_backend = None,
+):
+    from .context_parallel import packs_rows, resolve_cp_backend
+    if cp_backend not in (None, "auto"):
+        return cp_backend
+    return resolve_cp_backend(
+        "auto", size, model, tp = getattr(layout, "tp", 1), packed = packs_rows(args)
+    )
+
+
 def settle_pipeline_moe_defaults(
     layout,
     trainer_cls = None,
     model = None,
     args = None,
+    cp_backend = None,
+    peft_config = None,
 ) -> bool:
-    """Never turns gradient checkpointing off: a model that needs two cards would run out of memory."""
+    """Context parallel too. Never turns gradient checkpointing off: a model that needs two cards would run out of memory."""
     import os
 
-    if getattr(layout, "pp", 1) <= 1 or model is None:
+    pipeline, cp = getattr(layout, "pp", 1) > 1, getattr(layout, "cp", 1)
+    if not (pipeline or cp > 1) or model is None:
         return False
-    query = query_from(layout, trainer_cls, model, args)
+    backend = None if pipeline else _settled_cp_backend(layout, model, args, cp, cp_backend)
+    query = query_from(
+        layout, trainer_cls, model, args, cp_backend = backend, peft_config = peft_config
+    )
     if not query.moe:
         return False
-    if query.router_aux_loss and query.memory != "none":
+    if pipeline and query.router_aux_loss and query.memory != "none":
         # Must run before the split, which refuses reentrant checkpointing with the aux loss (its gradient would be lost).
         from .models.vision import ensure_router_aux_non_reentrant
         ensure_router_aux_non_reentrant(model)
@@ -2641,10 +2662,15 @@ def settle_pipeline_moe_defaults(
 
     layers = disable_block_compile(model)
     if int(os.environ.get("RANK", "0") or 0) == 0:
+        name, where, what = (
+            ("pipeline", "over several stages", "family it was tested on")
+            if pipeline
+            else ("context", "under this layout", "setup it was tested with")
+        )
         print(
-            f"Unsloth: pipeline parallel runs the {layers} decoder layers of this mixture-of-experts model without "
-            f"torch.compile (over several stages it needs torch {'.'.join(map(str, BLOCK_COMPILE_TORCH))} or newer and a "
-            "family it was tested on). Gradient checkpointing stays as you set it."
+            f"Unsloth: {name} parallel runs the {layers} decoder layers of this mixture-of-experts model without "
+            f"torch.compile ({where} it needs torch {'.'.join(map(str, BLOCK_COMPILE_TORCH))} or newer and a "
+            f"{what}). Gradient checkpointing stays as you set it."
         )
     return True
 
@@ -3518,11 +3544,8 @@ def check_layout(
 ):
     """`cells = False`: rules and feature declarations only, for when the model and trainer are not known yet."""
     size = cp if cp is not None else getattr(layout, "cp", 1)
-    if size > 1 and cp_backend in (None, "auto"):
-        from .context_parallel import packs_rows, resolve_cp_backend
-        cp_backend = resolve_cp_backend(
-            "auto", size, model, tp = getattr(layout, "tp", 1), packed = packs_rows(args)
-        )
+    if size > 1:
+        cp_backend = _settled_cp_backend(layout, model, args, size, cp_backend)
     check(
         query_from(layout, trainer_cls, model, args, cp, cp_backend, optimizer, peft_config),
         cells = cells,
