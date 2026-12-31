@@ -40,6 +40,10 @@ export interface LoraModelOption extends ModelOption {
 
   isDirectGguf?: boolean;
   localSource?: string;
+  modelId?: string;
+  modelFormat?: string;
+  formatVariant?: string;
+  requiresVariant?: boolean;
   exportType?: "lora" | "merged" | "gguf";
   sizeBytes?: number | null;
   audioType?: string | null;
