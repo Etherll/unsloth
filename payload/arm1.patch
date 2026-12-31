@@ -1,0 +1,424 @@
+diff --git a/tests/saving/test_exports_keep_trained_base_weights.py b/tests/saving/test_exports_keep_trained_base_weights.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..93bb52167fa763f4a2e1c7571b444d04cdfa5e71
+--- /dev/null
++++ b/tests/saving/test_exports_keep_trained_base_weights.py
+@@ -0,0 +1,163 @@
++# SPDX-License-Identifier: AGPL-3.0-only
++# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
++
++import copy
++import os
++
++import pytest
++import torch
++from safetensors.torch import load_file, save_file
++
++transformers = pytest.importorskip("transformers")
++peft = pytest.importorskip("peft")
++save = pytest.importorskip("unsloth.save", exc_type = ImportError)
++zoo_saving = pytest.importorskip("unsloth_zoo.saving_utils", exc_type = ImportError)
++
++from unsloth import _loaded_weights as files  # noqa: E402
++
++TEXT = dict(
++    vocab_size = 96,
++    hidden_size = 32,
++    intermediate_size = 48,
++    num_hidden_layers = 2,
++    num_attention_heads = 4,
++    num_key_value_heads = 2,
++    max_position_embeddings = 64,
++)
++
++
++@pytest.fixture(autouse = True)
++def _no_card(monkeypatch):
++    monkeypatch.setattr(torch.cuda, "get_device_name", lambda *a, **k: "NoGPU")
++    monkeypatch.setattr(zoo_saving, "_active_merge_device", lambda: "cpu")
++
++
++def _loaded(folder, family = "llama"):
++    torch.manual_seed(0)
++    if family == "llama":
++        config = transformers.LlamaConfig(**TEXT, pad_token_id = 0, tie_word_embeddings = False)
++        auto = transformers.AutoModelForCausalLM
++    elif family == "mixtral":
++        config = transformers.MixtralConfig(**TEXT, num_local_experts = 4, num_experts_per_tok = 2)
++        auto = transformers.AutoModelForCausalLM
++    else:
++        vision = dict(hidden_size = 32, intermediate_size = 48, num_hidden_layers = 2)
++        vision.update(num_attention_heads = 2, image_size = 28, patch_size = 14, projection_dim = 16)
++        config = transformers.LlavaConfig(
++            text_config = transformers.LlamaConfig(**TEXT),
++            vision_config = transformers.CLIPVisionConfig(**vision),
++            image_token_index = 60,
++        )
++        auto = transformers.AutoModelForImageTextToText
++    auto.from_config(config).to(torch.bfloat16).save_pretrained(folder)
++    model = auto.from_pretrained(folder, dtype = torch.bfloat16)
++    model.config._name_or_path = str(folder)
++    return model
++
++
++def _train(model, name):
++    model.requires_grad_(False)
++    found = [p for n, p in model.named_parameters() if n.endswith(name)]
++    assert found
++    with torch.no_grad():
++        for parameter in found:
++            parameter.requires_grad_(True).add_(torch.randn_like(parameter) * 0.3)
++
++
++@pytest.mark.parametrize("family", ["llama", "llava", "mixtral"])
++def test_gguf_converts_the_loaded_files_only_while_nothing_was_trained(tmp_path, family):
++    model = _loaded(tmp_path, family)
++    assert all(p.requires_grad for p in model.parameters())
++    assert save._gguf_reused_checkpoint_dir(model) == str(tmp_path)
++    with torch.no_grad():
++        next(p for n, p in model.named_parameters() if n.endswith("norm.weight")).mul_(1.5)
++    assert save._gguf_reused_checkpoint_dir(model) is None
++
++
++@pytest.mark.parametrize(
++    "name", ["lm_head.weight", "embed_tokens.weight", "layers.1.mlp.up_proj.weight"]
++)
++def test_one_trained_weight_is_found(tmp_path, name):
++    model = _loaded(tmp_path)
++    _train(model, name)
++    assert save._gguf_reused_checkpoint_dir(model) is None
++    # Frozen again: nothing of it trains, so the files are not compared.
++    model.requires_grad_(False)
++    assert save._gguf_reused_checkpoint_dir(model) == str(tmp_path)
++
++
++def test_a_cleared_padding_row_is_no_training(tmp_path):
++    model = _loaded(tmp_path)
++    table = model.get_input_embeddings().weight
++    with torch.no_grad():
++        table[0] = 0
++    assert not files.trained_since_load(model, str(tmp_path))
++    with torch.no_grad():
++        table[5, 3] += 1
++    assert files.trained_since_load(model, str(tmp_path))
++
++
++def test_a_large_matrix_is_sampled(tmp_path):
++    model = torch.nn.Module()
++    model.config = transformers.LlamaConfig(**TEXT)
++    model.big = torch.nn.Parameter(torch.randn(3000, 1000))
++    save_file({"big": model.big.detach().clone()}, tmp_path / "model.safetensors")
++    assert not files.trained_since_load(model, str(tmp_path))
++    with torch.no_grad():
++        model.big.add_(1e-3)
++    assert files.trained_since_load(model, str(tmp_path))
++
++
++def _export(model, folder):
++    save.unsloth_generic_save(model, None, str(folder), save_method = "merged_16bit")
++    tensors = {}
++    for file in os.listdir(folder):
++        if file.endswith(".safetensors"):
++            tensors.update(load_file(os.path.join(folder, file)))
++    return tensors
++
++
++@pytest.mark.parametrize(
++    "family, trained",
++    [
++        ("llama", "norm.weight"),
++        ("llama", "mlp.up_proj.weight"),
++        ("llama", "q_proj.base_layer.weight"),
++        ("llava", "layer_norm1.bias"),
++        ("llava", "linear_1.weight"),
++        ("mixtral", "experts.down_proj"),
++    ],
++)
++def test_a_merge_keeps_what_was_trained_beside_the_lora(tmp_path, family, trained):
++    model = _loaded(tmp_path / "base", family)
++    if trained == "experts.down_proj" and not any(
++        n.endswith(trained) for n, _ in model.named_parameters()
++    ):
++        pytest.skip("this Transformers has no stacked experts")
++    config = peft.LoraConfig(r = 2, target_modules = ["q_proj", "v_proj"], init_lora_weights = False)
++    model = peft.get_peft_model(model, config)
++    with torch.no_grad():
++        for name, parameter in model.named_parameters():
++            if name.endswith(trained):
++                parameter.requires_grad_(True).add_(torch.randn_like(parameter) * 0.3)
++    merged = copy.deepcopy(model).merge_and_unload()
++    merged.save_pretrained(tmp_path / "want")
++    want = load_file(tmp_path / "want" / "model.safetensors")
++    got = _export(model, tmp_path / "out")
++    assert got.keys() == want.keys()
++    for name, weight in want.items():
++        torch.testing.assert_close(
++            got[name].float(), weight.float(), rtol = 2**-6, atol = 3e-3, msg = name
++        )
++
++
++@pytest.mark.parametrize("trained", ["lm_head.weight", "norm.weight"])
++def test_an_fp8_base_keeps_what_was_trained_without_a_lora(tmp_path, trained):
++    from test_quantized_base_16bit_export import _model_on_checkpoint
++
++    model, decoded = _model_on_checkpoint(str(tmp_path / "base"), "fp8")
++    _train(model, trained)
++    want = {**decoded, **{n: p for n, p in model.named_parameters() if p.requires_grad}}
++    got = _export(model, tmp_path / "out")
++    assert got.keys() == want.keys()
++    assert all(torch.equal(got[name], weight) for name, weight in want.items())
+diff --git a/unsloth/_loaded_weights.py b/unsloth/_loaded_weights.py
+index 607b5bb2fd63724fd3da9b89bcf9e6b99ccce300..8734fa22df461d606985e213f05a378b9a7f4beb 100644
+--- a/unsloth/_loaded_weights.py
++++ b/unsloth/_loaded_weights.py
+@@ -4,6 +4,7 @@
+ """Which weight files of a folder that holds several saves a model was loaded from."""
+ 
+ import json
++import math
+ import os
+ import re
+ import shutil
+@@ -13,6 +14,7 @@ __all__ = [
+     "loaded_weights",
+     "names_other_weights",
+     "older_zoo_mixes_saves",
++    "trained_since_load",
+     "write_plain_index",
+ ]
+ 
+@@ -111,6 +113,134 @@ def older_zoo_mixes_saves(model):
+     return "model.safetensors" in files and any("safetensors" in n for n in others)
+ 
+ 
++def _saved_names(model, params):
++    """{name in the checkpoint: live tensor}, as save_pretrained names them."""
++    from unsloth.import_fixes import _revert_weight_conversion_fn
++
++    revert = _revert_weight_conversion_fn()
++    if revert is not None:
++        return revert(model, dict(params))
++    named = {}
++    renames = getattr(model, "_checkpoint_conversion_mapping", None) or {}
++    for name, param in params.items():
++        for new, old in ((v, k) for k, v in renames.items()):
++            name, found = re.subn(new, re.sub(r"\(.*\)", "", old.lstrip("^")), name)
++            if found:
++                break
++        named[name] = param
++    return named
++
++
++class _SavedWeights:
++    def __init__(self, folder, files):
++        self.folder, self.of, self.open = folder, {}, {}
++        for file in files:
++            path = os.path.join(folder, file)
++            if file.endswith(".safetensors"):
++                from safetensors import safe_open
++                self.open[file] = safe_open(path, framework = "pt")
++                names = self.open[file].keys()
++            else:
++                import torch
++                self.open[file] = names = torch.load(
++                    path, map_location = "cpu", weights_only = True, mmap = True
++                )
++            self.of.update(dict.fromkeys(names, file))
++
++    def get(self, name):
++        source = self.open[self.of[name]]
++        return source[name] if isinstance(source, dict) else source.get_slice(name)
++
++
++def _rows_to_compare(shape, whole):
++    """(start, stop) of rows. A large weight is sampled: an optimizer step changes all of a matrix."""
++    rows, width = shape[0], math.prod(shape[1:])
++    if whole or rows * width <= 1 << 21:
++        step = max(1, (1 << 24) // width)
++        return [(at, min(at + step, rows)) for at in range(0, rows, step)]
++    take, parts = max(1, (1 << 15) // width), min(rows, 16)
++    return [(at, min(at + take, rows)) for at in (i * (rows - 1) // parts for i in range(parts))]
++
++
++def _differs(live, name, saved, table):
++    import torch
++
++    if name not in saved.of:
++        return True
++    stored = saved.get(name)
++    shape = tuple(stored.shape if isinstance(stored, torch.Tensor) else stored.get_shape())
++    if shape != tuple(live.shape):
++        return True
++    if not shape:
++        shape, live, stored = (
++            (1,),
++            live[None],
++            [stored[...]] if not isinstance(stored, torch.Tensor) else stored[None],
++        )
++    scale = saved.get(f"{name}_scale")[:] if f"{name}_scale" in saved.of else None
++    for start, stop in _rows_to_compare(shape, table):
++        now, then = live[start:stop], stored[start:stop].to(live.device)
++        if not then.is_floating_point():
++            return True
++        if then.dtype in (torch.float8_e4m3fn, torch.float8_e5m2) and then.dtype != now.dtype:
++            if scale is None or scale.numel() not in (1, shape[0]):
++                return True
++            rows = scale.reshape(-1, 1).to(live.device)
++            then = then.to(now.dtype) * (rows if len(rows) == 1 else rows[start:stop]).to(now.dtype)
++        then = then.to(now.dtype)
++        if torch.equal(now, then):
++            continue
++        # Loading a table clears the row of the padding token.
++        if not table or not ((now == then).all(-1) | (now == 0).all(-1)).all():
++            return True
++    return False
++
++
++def trained_since_load(
++    model,
++    folder,
++    only = None,
++):
++    """True when a trainable weight (of the names `only`) is not the one `folder` holds, or cannot be found there."""
++    import torch
++
++    if not isinstance(model, torch.nn.Module) or not os.path.isdir(folder):
++        return False
++    params = {
++        name: param.detach()
++        for name, param in model.named_parameters()
++        if param.requires_grad
++        and param.is_floating_point()
++        and param.device.type != "meta"
++        and (only is None or name in only)
++    }
++    if not params:
++        return False
++    picked = loaded_weights(model, folder)
++    files = [n for n in (picked[0] if picked else os.listdir(folder)) if _A_SAVE.fullmatch(n)]
++    if not picked and any(n.endswith(".safetensors") for n in files):
++        files = [n for n in files if n.endswith(".safetensors")]
++    if not files:
++        return False
++    try:
++        table = model.get_input_embeddings().weight
++    except Exception:
++        table = None
++    try:
++        saved = _SavedWeights(folder, files)
++    except Exception:
++        return False  # not readable, which the converter reports
++    try:
++        with torch.no_grad():
++            named = _saved_names(model, params)
++            tables = {k for k, v in named.items() if table is not None and v.shape == table.shape}
++            # The small ones first: they are read whole, and training changes them too.
++            order = sorted(named, key = lambda name: named[name].numel())
++            return any(_differs(named[name], name, saved, name in tables) for name in order)
++    except Exception:
++        return True
++
++
+ def write_plain_index(folder, index, files, target):
+     with open(os.path.join(folder, index), "r", encoding = "utf-8") as file:
+         content = json.load(file)
+diff --git a/unsloth/models/quantized_base_export.py b/unsloth/models/quantized_base_export.py
+index 1cc9c2593251556d4bcec2e2ada24dd7ef1749a8..4f90be1e22e725ac7f671c47014e671d3f392efe 100644
+--- a/unsloth/models/quantized_base_export.py
++++ b/unsloth/models/quantized_base_export.py
+@@ -271,7 +271,16 @@ def _unchanged_checkpoint_folder(model, token = None):
+                 return None
+     except Exception:
+         return None
+-    return None if _vocab_resized_since_load(model, folder) else folder
++    if _vocab_resized_since_load(model, folder):
++        return None
++    from unsloth._loaded_weights import trained_since_load
++
++    try:  # unsloth_zoo writes the trained layers from the model: only the other weights can be lost
++        from unsloth_zoo.saving_utils import trained_base_weights
++        only = trained_base_weights(model)[2]
++    except ImportError:
++        only = None
++    return None if trained_since_load(model, folder, only) else folder
+ 
+ 
+ def _zoo_decodes(folder):
+diff --git a/unsloth/save.py b/unsloth/save.py
+index 336252bdb0717534fa5685d8098b4178d91f0d27..185bddd48e92c1e44d9b0568040ceda888032a75 100644
+--- a/unsloth/save.py
++++ b/unsloth/save.py
+@@ -959,11 +959,40 @@ def _gguf_dense_load_saveable(model):
+             model._weight_conversions = []
+ 
+ 
+-def base_changed_since_load(model):
+-    """True when the base's weights differ from its checkpoint: a LoRA was merged in, or it was full-finetuned."""
++_NO_BASE_WEIGHT = re.compile(
++    r"\.lora_|\.modules_to_save\.|\.original_module\.|\.trainable_tokens_|\.token_adapter\.|_unsloth_mtp_head\."
++)
++
++
++def _trained_beside_the_lora(model, merge_writes_layers = False):
++    """Names of base weights that train together with a LoRA; without those the merge of unsloth_zoo writes, if asked."""
++    if not isinstance(model, PeftModel):
++        return []
++    if merge_writes_layers:
++        try:
++            from unsloth_zoo.saving_utils import trained_base_weights
++            return trained_base_weights(model)[2]
++        except ImportError:
++            pass
++    configs = [model.peft_config.get(a) for a in getattr(model, "active_adapters", None) or ()]
++    biases = {getattr(config, "bias", "none") for config in configs} - {"none", None}
++    return [
++        name
++        for name, param in model.get_base_model().named_parameters()
++        if param.requires_grad
++        and param.is_floating_point()
++        and not _NO_BASE_WEIGHT.search(f".{name}")
++        and not (biases and name.endswith("bias"))
++    ]
++
++
++def base_changed_since_load(model, merge_writes_layers = True):
++    """True when the base's weights differ from its checkpoint: a LoRA was merged in, or it was finetuned."""
+     base = model.get_base_model() if isinstance(model, PeftModel) else model
+-    return getattr(base, "_unsloth_peft_merged", False) or getattr(
+-        base, "_unsloth_full_finetuning", False
++    return (
++        getattr(base, "_unsloth_peft_merged", False)
++        or getattr(base, "_unsloth_full_finetuning", False)
++        or bool(_trained_beside_the_lora(model, merge_writes_layers))
+     )
+ 
+ 
+@@ -5508,7 +5537,9 @@ def _gguf_reused_checkpoint_dir(model, state_dict = None):
+             "mixed-precision",
+         ) or checkpoint_folder_quant_method(folder) in ("bitsandbytes", "torchao"):
+             return None
+-        return folder
++        from unsloth._loaded_weights import trained_since_load
++
++        return None if trained_since_load(model, folder) else folder
+     except Exception:
+         return None
+ 
+@@ -6720,7 +6751,7 @@ def unsloth_save_pretrained_gguf(
+                 # This is the user's own checkpoint, so it must never be reclaimed to free disk.
+                 merge_is_disposable = False
+             elif (
+-                (quantized_format is not None or torchao_weights)
++                (quantized_format is not None or bnb_weights or torchao_weights)
+                 and state_dict is None
+                 and write_base_checkpoint_16bit(self, tokenizer, save_directory, token = token)
+             ):
+@@ -7502,7 +7533,7 @@ def _inkling2_writer_saves(model):
+ 
+     if is_gguf_packed_model(model):
+         return False
+-    if base_changed_since_load(model):
++    if base_changed_since_load(model, merge_writes_layers = False):
+         raise RuntimeError(
+             "Unsloth: this Inkling 2 export reads the original checkpoint, but the base changed since it was loaded. "
+             "Nothing was written. Call `model.merge_and_unload()`, then `save_pretrained_merged` on what it returns."
