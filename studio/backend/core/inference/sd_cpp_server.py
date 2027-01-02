@@ -105,6 +105,8 @@ _TERMINAL_CANCELLED = "cancelled"
 # Grace for the best-effort native cancel; uncapped, a lost cancel holds the generate lock.
 _CANCEL_GRACE_S = 5.0
 _CRASH_EXIT_WAIT_S = 3.0
+# Windows takes about a second per 8 GB to end a process.
+_LOST_CLIP_EXIT_WAIT_S = 30.0
 
 
 _LOG_WAKE_FLOOR_S = 0.02
@@ -1028,7 +1030,10 @@ class SdCppServer:
         try:
             resp = self._client.get(f"{self.base_url}{media_url}", timeout = 300.0)
         except (*_TRANSPORT_ERRORS, httpx.TimeoutException) as exc:
-            raise RuntimeError(f"sd-server video download failed: {exc}") from exc
+            if not isinstance(exc, httpx.TimeoutException):
+                self._await_exit(_LOST_CLIP_EXIT_WAIT_S)
+            # No log lines: callers would act on an out of memory this finished job recovered from.
+            raise RuntimeError(self._died_message("video download", exc, ())) from exc
         expected = result.get("media_size")
         if resp.status_code != 200 or (isinstance(expected, int) and len(resp.content) != expected):
             raise RuntimeError(
@@ -1100,14 +1105,19 @@ class SdCppServer:
             raise SdCppLatentFormatError("sd-server completed the job but returned no latents.")
         return out
 
-    def _await_exit(self) -> None:
+    def _await_exit(self, limit_s: float = _CRASH_EXIT_WAIT_S) -> None:
         """A crashing engine closes its connection a moment before its process is gone."""
-        end = time.monotonic() + _CRASH_EXIT_WAIT_S
+        end = time.monotonic() + limit_s
         while self.is_alive() and not self._stopped and time.monotonic() < end:
             time.sleep(0.05)
 
-    def _died_message(self, where: str, exc: Optional[Exception]) -> str:
-        tail = _diagnostic_tail(self._tail)
+    def _died_message(
+        self,
+        where: str,
+        exc: Optional[Exception],
+        lines: Any = None,
+    ) -> str:
+        tail = _diagnostic_tail(self._tail if lines is None else lines)
         base = f"sd-server connection lost during {where}"
         if not self.is_alive():
             code = None if self._process is None else self._process.returncode
