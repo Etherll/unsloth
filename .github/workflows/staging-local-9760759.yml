@@ -1,0 +1,40 @@
+name: local tests 9760759
+'on':
+  push:
+    branches:
+    - pr-9760759-localtests-ci
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+jobs:
+  replay:
+    name: ubuntu-latest ${{ matrix.arm }} ${{ matrix.shard }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+        - arm: n54k
+          shard: 0
+        - arm: b54k
+          shard: 0
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        persist-credentials: false
+    - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+      with:
+        python-version: '3.13'
+    - name: Setup
+      run: "if [ \"${{ matrix.arm }}\" = n54k ]; then\n  mkdir -p arms/n54k; git init -q arms/n54k\n  for k in 1 2 3 4 5; do git -C arms/n54k fetch -q --depth 1 https://github.com/unslothai/unsloth f29c56bc62bcd19dbaa1df21f4ef4f94572cf5cb && break; sleep $((k * 15)); done\n  git -C arms/n54k checkout -q f29c56bc62bcd19dbaa1df21f4ef4f94572cf5cb -- studio unsloth\n  [ \"$(git -C arms/n54k rev-parse f29c56bc62bcd19dbaa1df21f4ef4f94572cf5cb^{commit})\" = f29c56bc62bcd19dbaa1df21f4ef4f94572cf5cb ]\n  [ ! -d kit/over/arms/n54k ] || cp -rv kit/over/arms/n54k/. arms/n54k/\nfi\nif [ \"${{ matrix.arm }}\" = b54k ]; then\n  mkdir -p arms/b54k; git init -q arms/b54k\n  for k in 1 2 3 4 5; do git -C arms/b54k fetch -q --depth 1 https://github.com/unslothai/unsloth 1f4232d006f0740dfb79ee339407f3fe11b1b259 && break; sleep $((k * 15)); done\n  git -C arms/b54k checkout -q 1f4232d006f0740dfb79ee339407f3fe11b1b259 -- studio unsloth\n  [ \"$(git -C arms/b54k rev-parse 1f4232d006f0740dfb79ee339407f3fe11b1b259^{commit})\" = 1f4232d006f0740dfb79ee339407f3fe11b1b259 ]\n  [ ! -d kit/over/arms/b54k ] || cp -rv kit/over/arms/b54k/. arms/b54k/\nfi\npython -m pip install -q uv\nR=$(ls -d arms/*/studio/backend/requirements | head -1)\nexport UV_INDEX_STRATEGY=unsafe-best-match\nuv pip install -q --system -r $R/studio.txt\nuv pip install -q --system python-multipart aiofiles sqlalchemy cryptography psutil pyyaml jinja2 requests httpx \"$(grep -oE '^numpy<[0-9.]+' $R/single-env/constraints.txt)\"\nuv pip install -q --system --index-url https://download.pytorch.org/whl/cpu --extra-index-url https://pypi.org/simple 'torch>=2.4,<2.15'\nuv pip install -q --system 'transformers>=4.51,<=5.27.1'\n"
+    - name: 'Tests: plan the launches'
+      run: python kit/shard.py arms/${{ matrix.arm }} kit/req/${{ matrix.arm }} ${{ matrix.shard }} 1 "$RUNNER_TEMP/st"
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      if: always()
+      with:
+        name: st-${{ matrix.arm }}-ubuntu-latest-${{ matrix.shard }}
+        path: ${{ runner.temp }}/st/
+        retention-days: 1
