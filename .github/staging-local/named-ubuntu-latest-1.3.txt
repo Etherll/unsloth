@@ -1,0 +1,15 @@
+tests/test_inkling_idle_chats_windows.py
+tests/test_inkling_one_slot_fit.py
+tests/test_inkling_resident_ubatch.py
+tests/test_inkling_rocm_dense_price.py
+tests/test_kv_lend_opt_in.py
+tests/test_kv_step_auto_planner.py
+tests/test_launch_plan_cuda_cpu_miss.py
+tests/test_launch_plan_floor_slot_on_gpu.py
+tests/test_launch_plan_fp4_act_prec.py
+tests/test_launch_plan_guard.py
+tests/test_launch_plan_inkling_24gb_windows.py
+tests/test_launch_plan_inkling_keeps_slots.py
+tests/test_launch_plan_inkling_mapped_once.py
+tests/test_launch_plan_locked_expert_cache.py
+tests/test_launch_plan_measured_switches.py
